@@ -12,7 +12,8 @@ test('D1 accepts only understood additive or scoped statements', () => {
     "INSERT INTO t VALUES ('; DROP TABLE t; --', 'it''s /*');",
     'DELETE FROM t WHERE id IN (SELECT id FROM old);',
     'SELECT "DROP COLUMN", [DELETE], `UPDATE`, \'ALTER TABLE t RENAME\';',
-    'CREATE TABLE t (id INTEGER REFERENCES other(id) ON DELETE CASCADE);'
+    'CREATE TABLE t (id INTEGER REFERENCES other(id) ON DELETE CASCADE);',
+    "CREATE TRIGGER g AFTER INSERT ON t WHEN EXISTS (SELECT 1 FROM t WHERE id = NEW.id) BEGIN SELECT RAISE(ABORT, 'no; DELETE'); END; CREATE TABLE z(a);"
   ]) assert.equal(isDestructive(sql), false, sql);
   for (const sql of [
     ...['TABLE', 'INDEX', 'VIEW', 'TRIGGER', 'COLUMN'].map(kind => 'DROP /* gap */ ' + kind + ' t;'),
@@ -24,7 +25,10 @@ test('D1 accepts only understood additive or scoped statements', () => {
     'UPDATE t SET "where"=1;', 'UPDATE t SET a=:where;',
     "INSERT INTO t VALUES ('--'); DROP TABLE t;", "SELECT ';'; /*x*/ DELETE FROM t;",
     'VACUUM;', 'BOGUS;', 'CREATE TABLE', 'UPDATE t SET x=1 WHERE', "SELECT 'bad", 'SELECT 1 /*',
-    'CREATE TABLE t (', 'SELECT 1; nonsense;', 'SELECT 1;\0DROP TABLE t'
+    'CREATE TABLE t (', 'SELECT 1; nonsense;', 'SELECT 1;\0DROP TABLE t',
+    'CREATE TRIGGER g AFTER INSERT ON t BEGIN DELETE FROM u; END;',
+    'CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; UPDATE u SET a=1 WHERE id=1; END;',
+    'CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1;', 'CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END; DROP TABLE t;'
   ]) assert.equal(isDestructive(sql), true, sql);
 });
 

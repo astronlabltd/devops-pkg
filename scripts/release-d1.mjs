@@ -12,7 +12,9 @@ import { stripVTControlCharacters } from 'node:util';
 // caller SQL here. Name resolution can fail after a successful syntax parse.
 function additive(parser, sql, words) {
   const [verb, second] = words;
-  switch (verb) {
+  const triggerWord = verb === 'CREATE' &&
+    (second === 'TRIGGER' || (['TEMP', 'TEMPORARY'].includes(second) && words[2] === 'TRIGGER'));
+  switch (triggerWord ? 'TRIGGER' : verb) {
     case 'CREATE':
       if (!['TABLE', 'INDEX', 'VIEW'].includes(second) &&
           !(second === 'UNIQUE' && words[2] === 'INDEX')) return false;
@@ -29,6 +31,11 @@ function additive(parser, sql, words) {
       if (words.includes('UPDATE') || words.includes('REPLACE')) return false;
       break;
     case 'SELECT':
+      break;
+    case 'TRIGGER':
+      // A trigger whose body only SELECTs (for example RAISE checks) changes
+      // no stored data when created.
+      if (!words.trigger || words.trigger.some((body) => body !== 'SELECT')) return false;
       break;
     default:
       return false;
@@ -54,7 +61,12 @@ export function isDestructive(sql) {
       if (part === '/' && sql[index + 1] === '*') return true;
       if (part.length === 1 && "'\"`[".includes(part)) return true;
       if (part === ';') {
-        if (depth || (words.length && !additive(parser, sql.slice(start, index), words))) return true;
+        if (depth) return true;
+        if (words.trigger && words.at(-1) !== 'END') {
+          words.push(';');
+          continue;
+        }
+        if (words.length && !additive(parser, sql.slice(start, index), words)) return true;
         start = index + 1;
         words = [];
         continue;
@@ -62,8 +74,17 @@ export function isDestructive(sql) {
       seen = true;
       if (part === '(') depth++;
       if (part === ')' && --depth < 0) return true;
-      if (!depth) words.push(/^[a-z]+$/i.test(part) ? part.toUpperCase() : '?');
+      if (!depth) {
+        const word = /^[a-z]+$/i.test(part) ? part.toUpperCase() : '?';
+        if (!words.trigger && word === 'BEGIN' && words[0] === 'CREATE' && words.includes('TRIGGER')) {
+          words.trigger = [];
+        } else if (words.trigger && ['BEGIN', ';'].includes(words.at(-1)) && word !== 'END') {
+          words.trigger.push(word);
+        }
+        words.push(word);
+      }
     }
+    if (words.trigger && words.at(-1) !== 'END') return true;
     return !seen || depth !== 0 || (words.length > 0 && !additive(parser, sql.slice(start), words));
   } finally {
     parser.close();
