@@ -11,6 +11,10 @@ on:
       environment:
         type: string
         required: true
+      allow-destructive:
+        type: boolean
+        required: false
+        default: false
       deploy-environment:
         type: string
         required: false
@@ -19,6 +23,8 @@ on:
       CLOUDFLARE_API_TOKEN:
         required: false
       CLOUDFLARE_ACCOUNT_ID:
+        required: false
+      BACKUP_ENCRYPTION_KEY:
         required: false
       ANDROID_KEYSTORE_B64:
         required: false
@@ -33,7 +39,7 @@ permissions:
   contents: read
 
 env:
-  HUB_REF: '74e85614d4f20f274c43a345462d93c8eb387429'
+  HUB_REF: '4fe6aa36452e7dfa0052c28cccd0d4a76ac0010c'
 
 concurrency:
   group: release-${{ github.repository }}-${{ inputs.environment }}
@@ -86,6 +92,19 @@ jobs:
         if: steps.verify.outputs.target == 'cloudflare-worker'
         shell: bash
         run: npm ci --ignore-scripts --prefix "$GITHUB_WORKSPACE/hub/deploy/wrangler"
+      - name: Migrate D1
+        if: steps.verify.outputs.backup_bucket != ''
+        shell: bash
+        env:
+          STAGE: ${{ inputs.environment }}
+          BACKUP_BUCKET: ${{ steps.verify.outputs.backup_bucket }}
+          ALLOW_DESTRUCTIVE: ${{ inputs.allow-destructive }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+        run: |
+          test -x "$GITHUB_WORKSPACE/hub/deploy/wrangler/node_modules/.bin/wrangler"
+          PATH="$GITHUB_WORKSPACE/hub/deploy/wrangler/node_modules/.bin:$PATH" node "$GITHUB_WORKSPACE/hub/scripts/release-d1.mjs"
       - name: Deploy prebuilt Worker
         if: steps.verify.outputs.target == 'cloudflare-worker'
         shell: bash
@@ -103,6 +122,14 @@ jobs:
             printf 'Worker deployment failed\n' >&2
             exit 1
           }
+      - name: Smoke test Worker
+        if: steps.verify.outputs.smoke_url != ''
+        shell: bash
+        env:
+          SMOKE_URL: ${{ steps.verify.outputs.smoke_url }}
+          EXPECT_STATUS: ${{ steps.verify.outputs.expect_status }}
+        run: |
+          curl --disable --silent --globoff --proto '=https' --max-time 30 --output /dev/null --write-out '%{http_code}' -- "$SMOKE_URL" | grep -Fxq -- "$EXPECT_STATUS"
       - name: Sign and verify AAB
         if: steps.verify.outputs.target == 'android-aab'
         shell: bash

@@ -22,6 +22,23 @@ function* workflows(dir) {
 const install = 'npm ci --ignore-scripts --prefix "$GITHUB_WORKSPACE/hub/deploy/wrangler"';
 const verify = 'node "$GITHUB_WORKSPACE/hub/deploy/verify.mjs"';
 const deploy = '"$GITHUB_WORKSPACE/hub/deploy/wrangler/node_modules/.bin/wrangler" deploy --no-bundle --config wrangler.json --env "$STAGE" >/dev/null 2>&1 || {';
+const migrate = [
+  'test -x "$GITHUB_WORKSPACE/hub/deploy/wrangler/node_modules/.bin/wrangler"',
+  'PATH="$GITHUB_WORKSPACE/hub/deploy/wrangler/node_modules/.bin:$PATH" node "$GITHUB_WORKSPACE/hub/scripts/release-d1.mjs"'
+].join('\n');
+const smoke = `curl --disable --silent --globoff --proto '=https' --max-time 30 --output /dev/null --write-out '%{http_code}' -- "$SMOKE_URL" | grep -Fxq -- "$EXPECT_STATUS"`;
+const migrationEnv = {
+  STAGE: '${{ inputs.environment }}',
+  BACKUP_BUCKET: '${{ steps.verify.outputs.backup_bucket }}',
+  ALLOW_DESTRUCTIVE: '${{ inputs.allow-destructive }}',
+  CLOUDFLARE_API_TOKEN: '${{ secrets.CLOUDFLARE_API_TOKEN }}',
+  CLOUDFLARE_ACCOUNT_ID: '${{ secrets.CLOUDFLARE_ACCOUNT_ID }}',
+  BACKUP_ENCRYPTION_KEY: '${{ secrets.BACKUP_ENCRYPTION_KEY }}'
+};
+const smokeEnv = {
+  SMOKE_URL: '${{ steps.verify.outputs.smoke_url }}',
+  EXPECT_STATUS: '${{ steps.verify.outputs.expect_status }}'
+};
 const shellCommands = new Set([
   verify, install, deploy,
   '[[ "$HOST" == github-hosted ]] || exit 1',
@@ -77,6 +94,8 @@ function checkReleaseJob(job, root, reject) {
   if (job['runs-on'] !== 'ubuntu-24.04') reject('release requires ubuntu-24.04');
   if (!Array.isArray(job.steps)) return reject('release requires explicit steps');
   let downloaded = false, checkedOut = false, installed = false;
+  let verified = false, migrated = false, deployed = false, smoked = false;
+  const worker = "steps.verify.outputs.target == 'cloudflare-worker'";
   for (const [index, step] of job.steps.entries()) {
     const rejectStep = reason => reject('step ' + (index + 1) + ': ' + reason);
     if (step.uses?.startsWith('actions/download-artifact@')) {
@@ -104,12 +123,34 @@ function checkReleaseJob(job, root, reject) {
       rejectStep('release requires a literal script');
       continue;
     }
-    checkRun(step.run, rejectStep);
+    if (step.run === migrate || step.run === smoke) {
+      const isD1 = step.run === migrate;
+      const env = isD1 ? migrationEnv : smokeEnv;
+      const condition = isD1 ? "steps.verify.outputs.backup_bucket != ''" : "steps.verify.outputs.smoke_url != ''";
+      if (step.if !== condition || Object.keys(step).some(k => !['name', 'shell', 'if', 'run', 'env'].includes(k)) ||
+          !mapping(step.env) || Object.keys(step.env).length !== Object.keys(env).length ||
+          Object.entries(env).some(([key, value]) => step.env[key] !== value))
+        rejectStep('require exact D1 or smoke condition and environment');
+      if (isD1) {
+        if (!verified || !installed || migrated || deployed) rejectStep('require npm ci and verification before D1');
+        migrated = true;
+      } else {
+        if (!deployed || smoked) rejectStep('require one smoke check after Worker deploy');
+        smoked = true;
+      }
+    } else checkRun(step.run, rejectStep);
     if (step.run.includes('$GITHUB_WORKSPACE/hub/') && !checkedOut)
       rejectStep('require pinned hub checkout before using hub files');
-    if (step.run === install) installed = true;
-    if (step.run.includes(deploy) && !installed) rejectStep('require ' + install + ' before deploy');
+    if (step.run === verify && step.id === 'verify' && step.env?.STAGE === migrationEnv.STAGE) verified = true;
+    if (step.run === install && step.if === worker) installed = true;
+    if (step.run.includes(deploy)) {
+      if (!installed) rejectStep('require ' + install + ' before deploy');
+      if (!migrated || deployed || step.if !== worker || step.env?.STAGE !== migrationEnv.STAGE)
+        rejectStep('require D1 before Worker deploy with matching stage and hub config');
+      deployed = true;
+    }
   }
+  if ((migrated || deployed) && !smoked) reject('require smoke check after Worker deploy');
   if (downloaded && !checkedOut) reject('require pinned hub checkout after artifact download');
 }
 
@@ -124,6 +165,15 @@ export function lintFile(file, text) {
     if (build && (root.permissions?.contents !== 'read' || Object.keys(root.permissions).length !== 1))
       report('only contents: read allowed in build top-level permissions');
     const steps = new Set(Object.values(root.jobs).flatMap(job => job.steps ?? []));
+    const d1Env = [...steps].find(step => step.run === migrate)?.env;
+    const credentialSteps = new Map([...steps].filter(step => step.env).map(step => [step.env, step.run]));
+    if (release && root.on?.workflow_call) {
+      const call = root.on.workflow_call;
+      const gate = call.inputs?.['allow-destructive'];
+      if (gate?.type !== 'boolean' || gate.default !== 'false' || gate.required !== 'false' ||
+          call.secrets?.BACKUP_ENCRYPTION_KEY?.required !== 'false')
+        report('require default-off allow-destructive and optional backup key');
+    }
     for (const { parent, key, value, raw, number } of fields) {
       const reject = reason => errors.push(file + ':' + number + ': ' + reason);
       const lower = key.toLowerCase();
@@ -143,6 +193,14 @@ export function lintFile(file, text) {
         }
       }
       if (!release) continue;
+      if (typeof value === 'string' && /\bsecrets\b/i.test(value)) {
+        const run = credentialSteps.get(parent);
+        const cloudflare = ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'].includes(key);
+        const android = ['ANDROID_KEYSTORE_B64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD'].includes(key);
+        if (value !== '${{ secrets.' + key + ' }}' ||
+            !(parent === d1Env || (cloudflare && run?.includes(deploy)) || (android && run?.includes('hub/deploy/Sign.java'))))
+          reject('secrets restricted to named credential step env');
+      }
       if (lower === 'id-token' || (lower === 'permissions' && !mapping(value)))
         reject('use explicit permissions with id-token disabled until AgentSecret R-9');
       if (['container', 'services', 'working-directory', 'defaults'].includes(lower))
@@ -152,7 +210,9 @@ export function lintFile(file, text) {
       if (lower === 'env') {
         if (!mapping(value)) reject('require explicit release env mapping');
         else for (const name of Object.keys(value)) {
-          if (unsafeEnv.test(name))
+          if (value !== d1Env && /^(BACKUP_ENCRYPTION_KEY|ALLOW_DESTRUCTIVE|BACKUP_BUCKET)$/i.test(name))
+            reject('D1 variables restricted to D1 step env');
+          if (unsafeEnv.test(name) || /^PATH$/i.test(name))
             reject('unsafe release env key ' + name);
           if (name.toUpperCase() === 'HUB_REF' &&
               (value !== root.env || name !== 'HUB_REF' || !sha.test(value[name])))

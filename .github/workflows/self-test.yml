@@ -24,7 +24,7 @@ jobs:
             const { root } = parseWorkflow(readFileSync(".github/workflows/release.yml", "utf8"));
             console.log(root.env.HUB_REF);
           ')
-          git diff --exit-code "$HUB_REF" HEAD -- deploy schemas
+          git diff --exit-code "$HUB_REF" HEAD -- deploy schemas scripts/release-d1.mjs
       - run: node --test
   build:
     uses: ./.github/workflows/build.yml

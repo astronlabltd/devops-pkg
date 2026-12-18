@@ -119,3 +119,31 @@ test('release checkout and installation are bound to the hub pin', () => {
     assert.match(errors.join(), /HUB_REF|require npm ci|hub config/, to);
   }
 });
+
+test('release enforces D1 opt-in, pinned commands, secret scopes and smoke order', () => {
+  for (const [from, to] of [
+    ['default: false', 'default: true'],
+    ['BACKUP_ENCRYPTION_KEY:\n        required: false', 'BACKUP_ENCRYPTION_KEY:\n        required: true'],
+    ['${{ inputs.allow-destructive }}', 'true'],
+    ["if: steps.verify.outputs.backup_bucket != ''", 'if: false'],
+    ['- name: Migrate D1', '- name: Migrate D1\n        continue-on-error: true'],
+    ['hub/scripts/release-d1.mjs', 'caller/scripts/release-d1.mjs'],
+    ['.bin:$PATH', '.bin:./bin:$PATH'],
+    ['  HUB_REF:', '  TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n  HUB_REF:'],
+    ['          HOST:', '          KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}\n          HOST:'],
+    ['          SMOKE_URL:', '          SECRET: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n          SMOKE_URL:'],
+    ['${{ steps.verify.outputs.expect_status }}', '200'],
+    ['curl --disable', 'curl --location'],
+    ["if: steps.verify.outputs.smoke_url != ''", 'if: always()']
+  ]) {
+    const changed = release.replace(from, to);
+    assert.notEqual(changed, release);
+    assert.ok(lintFile('release.yml', changed).length, to);
+  }
+  for (const [start, end] of [['Migrate D1', 'Deploy prebuilt Worker'], ['Smoke test Worker', 'Sign and verify AAB']]) {
+    const block = release.slice(release.indexOf('      - name: ' + start), release.indexOf('      - name: ' + end));
+    const without = release.replace(block, '');
+    assert.ok(lintFile('release.yml', without).length);
+    assert.ok(lintFile('release.yml', without.replace('      - name: Install hub Wrangler', block + '      - name: Install hub Wrangler')).length);
+  }
+});

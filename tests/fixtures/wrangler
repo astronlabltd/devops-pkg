@@ -1,0 +1,56 @@
+#!/usr/bin/env node
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const { LOG, ROW, FAIL, PENDING, STAGE, RUNNER_TEMP } = process.env;
+const args = process.argv.slice(2);
+const operation = args[1] === 'export' ? 'export' : args[2];
+fs.appendFileSync(LOG, operation + '\n');
+assert.equal(process.env.BACKUP_ENCRYPTION_KEY, undefined);
+assert.equal(process.env.WRANGLER_WRITE_LOGS, 'false');
+assert.deepEqual(args.splice(-4), ['--config', 'wrangler.json', '--env', STAGE]);
+const db = 'app-factory';
+const plain = LOG + '.path';
+console.error(ROW);
+switch (operation) {
+  case 'list':
+    if (args[3] === 'secondary') {
+      assert.deepEqual(args, ['d1', 'migrations', 'list', 'secondary', '--remote']);
+      console.log('Migrations to be applied:\n┌──┐\n│ Name │\n├──┤\n│ 02.sql │\n└──┘');
+      break;
+    }
+    assert.deepEqual(args, ['d1', 'migrations', 'list', db, '--remote']);
+    if (!PENDING) console.log('✅ No migrations to apply!');
+    else {
+      console.log('Wrangler\nMigrations to be applied:\n┌────────────┐\n│ Name       │');
+      for (const file of PENDING.split(',')) console.log('├────────────┤\n│ ' + file + ' │');
+      console.log('└────────────┘');
+    }
+    break;
+  case 'info':
+    assert.deepEqual(args, ['d1', 'time-travel', 'info', db, '--json']);
+    console.log(JSON.stringify({ bookmark: '001-ABC', other: ROW }));
+    break;
+  case 'export':
+    assert.deepEqual(args.slice(0, -1), ['d1', 'export', db, '--remote', '--output']);
+    assert.ok(args.at(-1).startsWith(RUNNER_TEMP + '/'));
+    fs.writeFileSync(plain, args.at(-1));
+    fs.writeFileSync(args.at(-1), ROW);
+    console.log(ROW);
+    break;
+  case 'put':
+    assert.deepEqual(args.slice(0, 3), ['r2', 'object', 'put']);
+    assert.deepEqual(args.slice(4), ['--file', fs.readFileSync(plain, 'utf8') + '.enc', '--remote']);
+    fs.copyFileSync(args[5], LOG + '.enc');
+    fs.writeFileSync(LOG + '.object', args[3]);
+    console.log(ROW);
+    break;
+  case 'apply':
+    assert.deepEqual(args, ['d1', 'migrations', 'apply', db, '--remote']);
+    assert.equal(fs.existsSync(fs.readFileSync(plain, 'utf8')), false);
+    fs.appendFileSync(LOG, 'plaintext gone\n');
+    console.log(ROW);
+    break;
+  default:
+    process.exit(2);
+}
+if (FAIL === operation) process.exit(1);

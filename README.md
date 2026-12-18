@@ -26,7 +26,7 @@ Audit reports `dir`, `tier`, `sha` and `drift` for each caller. `ok` means the w
 
 ### Caller workflow
 
-Replace both `HUB_SHA` placeholders with the same full commit SHA. This example uses no deployment credentials. The [release template](templates/release.yml) includes the six optional named mappings. Keep only those needed for your target.
+Replace both `HUB_SHA` placeholders with the same full commit SHA. This example uses no deployment credentials. The [release template](templates/release.yml) includes the seven optional named mappings. Keep only those needed for your target.
 
 ```yaml
 name: CI
@@ -79,9 +79,76 @@ Release accepts `staging` or `production`. The [schema](schemas/deploy.schema.js
 | `{"target":"cloudflare-worker","name":"example"}` | `worker.mjs` | Deploy a self-contained ES module as `example-staging` or `example-production` |
 | `{"target":"android-aab"}` | `app.aab` | Sign an unsigned bundle and upload `signed.aab` as `signed-<artifact-name>` |
 
-Worker names use up to 51 lowercase letters, digits or hyphens and start with a letter or digit. Supply `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The hub generates the Wrangler config with compatibility date `2025-01-01`. It installs Wrangler 4.128.0 and its locked dependencies with `npm ci --ignore-scripts --prefix "$GITHUB_WORKSPACE/hub/deploy/wrangler"` and runs `wrangler deploy --no-bundle` with the selected `--env`. Caller npm files, build hooks and Wrangler configuration never enter this directory.
+Worker names use up to 51 lowercase letters, digits or hyphens and start with a letter or digit. Supply `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The hub generates the Wrangler config with default compatibility date `2025-01-01`. It installs Wrangler 4.128.0 and its locked dependencies with `npm ci --ignore-scripts --prefix "$GITHUB_WORKSPACE/hub/deploy/wrangler"` and runs `wrangler deploy --no-bundle` with the selected `--env`. Caller npm files, build hooks and Wrangler configuration never enter this directory.
 
 For Android supply `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Use a base64-encoded JKS or PKCS12 keystore that fits in a GitHub secret. The JDK JarSigner API signs with a fixed signature filename. Release reads entries back to verify them against the signing certificate, then runs `jarsigner -verify`. No Play Store publishing occurs.
+
+### Worker with D1
+
+For app-factory, put the compiled `worker.mjs` and `db/migrations/*.sql` under the artifact root. Replace the sample database IDs and URLs in `.devops/deploy.json`. Both IDs are public configuration. The hub generates `wrangler.json` with only the selected stage and its bindings. It ignores the caller's `wrangler.toml`. Remove the old ID substitution and deploy command from caller CI.
+
+```json
+{
+  "target": "cloudflare-worker",
+  "name": "app-factory",
+  "compatibility_date": "2026-01-12",
+  "compatibility_flags": ["nodejs_compat"],
+  "backup_bucket": "factory-backups",
+  "d1": [
+    {
+      "binding": "DB",
+      "database_name": "app-factory",
+      "database_id": {
+        "staging": "11111111-1111-4111-8111-111111111111",
+        "production": "22222222-2222-4222-8222-222222222222"
+      },
+      "migrations_dir": "db/migrations"
+    }
+  ],
+  "smoke": {
+    "url": {
+      "staging": "https://staging.example.com/health",
+      "production": "https://example.com/health"
+    },
+    "expect_status": 200
+  }
+}
+```
+
+- `compatibility_date`, `compatibility_flags`, and `smoke` are independently optional. Smoke uses one unauthenticated HTTPS GET after deployment, with a 30-second timeout and no redirect following. Use a public DNS name and a simple path without credentials, query or fragment. A mismatched status fails the release.
+- Supply `d1` and `backup_bucket` together. Use distinct bindings and database names. Each artifact-relative directory must contain at least one flat SQL file, for example `0001_users.sql`. Use letters, digits, underscores, hyphens and dots in filenames, starting with a letter, digit or underscore. Keep the manifest within 4096 bytes.
+- Provision the D1 databases and R2 bucket first. Restrict Cloudflare credentials to the intended resources. The migration step needs D1 list, Time Travel info, export and apply access plus R2 object write access. Map `BACKUP_ENCRYPTION_KEY` as a named release secret. Generate it from 32 random bytes encoded in standard padded base64. Retain the key securely for the lifetime of the backups, including after rotation.
+
+The hub lists remote pending files for every binding. An empty plan needs no key. The classifier handles common CREATE TABLE, INDEX and VIEW statements, ALTER TABLE ADD, simple INSERT and SELECT, and UPDATE or DELETE with a top-level WHERE. It ignores comments and quoted content and checks syntax with Node's built-in SQLite parser (use Node 22.13+). DROP, ALTER RENAME or DROP, unscoped UPDATE or DELETE, and unfamiliar or malformed statements require owner review. A WHERE clause can still match every row. Review the actual SQL.
+
+For H20 owner acceptance of possible data loss, put exactly `-- devops:destructive` on the first line of **each** destructive file and explicitly set `allow-destructive: true` under the calling release job's `with` for the reviewed release. The boolean defaults to false. Keep approval scoped to that release.
+
+For each database with pending migrations, the hub records a Time Travel bookmark and encrypts a remote export with AES-256-GCM. It uploads to `<bucket>/<owner>/<repo>/<database_name>/<UTC>-<commit-sha>.sql.enc` and removes the temporary files even on failure. All backups must succeed before the first apply. The step summary contains counts, bookmark IDs and object paths. Migrations, deployment and smoke are separate operations. A later failure can leave changes in place. Avoid concurrent writers or other migration jobs during the release.
+
+### Manual D1 recovery
+
+Pause writes and confirm the account, database ID and stage against the affected release. Use the bookmark from that run's summary while it remains available. **Time Travel restore overwrites the database in place**, including writes since the bookmark. Run with the intended database selected. When using the generated config, append `--config wrangler.json --env staging` or `--config wrangler.json --env production`.
+
+```sh
+wrangler d1 time-travel restore <db> --bookmark <id>
+```
+
+Alternatively, download the summary's R2 object to a private recovery directory as `backup.sql.enc`. Load the original key from your secret store into the environment. The binary format is a 12-byte IV, ciphertext, then a 16-byte GCM tag. This example assumes the export fits in memory. It authenticates the complete export before creating a plaintext file.
+
+```sh
+node --input-type=module <<'JS'
+import { createDecipheriv } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+const bytes = readFileSync('backup.sql.enc');
+const key = Buffer.from(process.env.BACKUP_ENCRYPTION_KEY, 'base64');
+const decipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
+decipher.setAuthTag(bytes.subarray(-16));
+const sql = Buffer.concat([decipher.update(bytes.subarray(12, -16)), decipher.final()]);
+writeFileSync('backup.sql', sql, { flag: 'wx', mode: 0o600 });
+JS
+```
+
+Verify the recovered data in a fresh database before switching traffic. Protect and remove the plaintext after use. v1 does not automate recovery or rollback.
 
 ## Security model
 
@@ -89,15 +156,15 @@ For Android supply `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID
 - Build declares only read access to contents and accepts no secrets. Never give build runners ambient credentials or place secrets in source, CI output or generated files. The hub cannot redact arbitrary files produced by caller code.
 - Release repeats the event guard and requests Ubuntu 24.04. Its first step fails unless the runner reports `github-hosted`. It skips PRs and ordinary branch pushes. Dispatch is allowed on the selected ref.
 - Release checks both the digest and checksum file before reading the tar. It rejects links, traversal and duplicate paths and copies only the selected payload to a fixed destination. The only checkout is the pinned hub, with credential persistence disabled. The verifier reads the schema from that checkout. Release never checks out the caller.
-- Pass secrets explicitly in the calling release job. Target credentials are scoped to one step. Credential-bearing tool output is suppressed. The keystore is created under `RUNNER_TEMP` with mode 0600 and removed by a failing-on-error `always()` step before upload. No credential cache, summary or secret outputs are used. The hub stores no values. Release lint rejects `id-token`. When AgentSecret R-9 lands, review the OIDC trust policy and update lint before re-enabling `id-token: write` in the reusable workflow and the calling jobs that need it, including the template and self-test.
+- Pass secrets explicitly in the calling release job. Cloudflare credentials are scoped to migration and deploy steps. Only the migration step receives the backup key. Android secrets are scoped to signing. Credential-bearing tool output is suppressed. The keystore is created under `RUNNER_TEMP` with mode 0600 and removed by a failing-on-error `always()` step before upload. No credentials go to caches, summaries or step outputs. Release lint rejects `id-token`. When AgentSecret R-9 lands, review the OIDC trust policy and update lint before re-enabling `id-token: write` in the reusable workflow and the calling jobs that need it, including the template and self-test.
 
 ### Updating the hub pin
 
-Reusable workflows run in the caller's repository context. The hub uses a separate `HUB_REF` in [release.yml](.github/workflows/release.yml) so the checkout of `astronlabltd/devops-pkg` always supplies the reviewed verifier, schema, signer and [Wrangler lockfile](deploy/wrangler/package-lock.json). Every caller needs read access to that hub commit through the checkout token, including for verify-only releases. A caller-scoped token may lack access to a separate private hub.
+Reusable workflows run in the caller's repository context. The hub uses a separate `HUB_REF` in [release.yml](.github/workflows/release.yml) so the checkout of `astronlabltd/devops-pkg` always supplies the reviewed verifier, schema, D1 migration script, signer and [Wrangler lockfile](deploy/wrangler/package-lock.json). Every caller needs read access to that hub commit through the checkout token, including for verify-only releases. A caller-scoped token may lack access to a separate private hub.
 
 For a hub release, commit the reviewed tools, schema and dependency files first. Set `HUB_REF` to that commit's full lowercase SHA in the workflow commit. Pin callers to the workflow commit. Keep both commits reachable. Merge the branch, never squash it. Tag each `HUB_REF` commit as `tools-<sha7>` using the first seven characters of its SHA and publish the tag with the release.
 
-The self-test reads `HUB_REF` from the release workflow and requires `git diff --exit-code "$HUB_REF" HEAD -- deploy schemas` to pass. Local tests run the same check when the pinned commit is available. Lint checks the pin format, repository, checkout options and install command offline.
+The self-test reads `HUB_REF` from the release workflow and requires `git diff --exit-code "$HUB_REF" HEAD -- deploy schemas scripts/release-d1.mjs` to pass. Local tests run the same check when the pinned commit is available. Lint checks the pin format, repository, checkout options and install command offline.
 
 ## Provision caller secrets
 
@@ -118,6 +185,6 @@ This command updates the named repository secrets immediately, one at a time. It
 
 ## Local checks and roadmap
 
-Run `node --test` and `node scripts/hub-lint.mjs` (or `npm test` and `npm run lint`). Tests exercise the Python build steps, Bash release steps and Node verifier locally with stand-ins for external tools. No npm install or network is required. The policy checker accepts a strict two-space block YAML subset, including the shared release steps anchor. It checks each release script against the approved Bash commands. Use `actionlint` for general workflow syntax when available. The self-test calls local workflows with the fixture on pushes and PRs. The release guard still applies.
+Run `node --test` and `node scripts/hub-lint.mjs` (or `npm test` and `npm run lint`). Tests exercise the Python build steps, Bash release steps and Node verifier locally with stand-ins for external tools. No npm install or network is required. The policy checker accepts a strict two-space block YAML subset, including the shared release steps anchor. It checks each release script against the approved Bash commands. D1 tests inject a fake Wrangler on PATH and exercise the encrypted backup and refusal paths. Use `actionlint` for general workflow syntax when available. The self-test calls local workflows with the fixture on pushes and PRs. The release guard still applies.
 
-Next steps include AgentSecret R-9 workload status checks with `agentsecret request --workload --status-only`, R-11 static delivery, R-10 minted tokens and a separate D1 migration path. v1 never runs D1 migrations.
+Next steps include AgentSecret R-9 workload status checks with `agentsecret request --workload --status-only`, R-11 static delivery, and R-10 minted tokens.

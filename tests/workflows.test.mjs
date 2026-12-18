@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, copyFileSync, writeFileSync } from 'node:fs';
+import { createDecipheriv, createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, copyFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parseWorkflow } from '../scripts/workflow-yaml.mjs';
@@ -257,7 +257,7 @@ test('release tools and schemas match HUB_REF when available locally', t => {
   const pin = git('cat-file', '-e', ref + '^{commit}');
   if (pin.error) throw pin.error;
   if (pin.status !== 0) return t.skip('HUB_REF is absent from local history');
-  const diff = git('diff', '--exit-code', ref, 'HEAD', '--', 'deploy', 'schemas');
+  const diff = git('diff', '--exit-code', ref, 'HEAD', '--', 'deploy', 'schemas', 'scripts/release-d1.mjs');
   assert.equal(diff.status, 0, diff.stderr || diff.stdout);
 });
 
@@ -287,4 +287,160 @@ test('Worker install and deploy use only the locked hub tool directory', t => {
   assert.equal(deployed.status, 0, deployed.stderr);
   assert.deepEqual(deployed.output.trim().split('\n'),
     [delivery, 'deploy', '--no-bundle', '--config', 'wrangler.json', '--env', 'production']);
+});
+
+const factory = {
+  target: 'cloudflare-worker', name: 'app-factory',
+  compatibility_date: '2026-01-12', compatibility_flags: ['nodejs_compat'],
+  backup_bucket: 'factory-backups',
+  d1: [{ binding: 'DB', database_name: 'app-factory', migrations_dir: 'db/migrations',
+    database_id: { staging: 'test-id', production: 'live-id' } }],
+  smoke: { url: { staging: 'https://staging.example.com/health', production: 'https://example.com/health' },
+    expect_status: 204 }
+};
+
+function factoryArtifact(t, config = factory) {
+  const box = sandbox(t);
+  const dist = join(box.root, 'dist');
+  writeFileSync(join(dist, 'worker.mjs'), 'export default {};');
+  writeFileSync(join(dist, 'wrangler.toml'), 'database_id = "__D1_DATABASE_ID__"');
+  const dir = join(dist, 'db/migrations');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'wrangler.json'), '{"build":{"command":"exit 1"}}');
+  writeFileSync(join(dir, '01.sql'), 'CREATE TABLE users(id INTEGER PRIMARY KEY);');
+  writeFileSync(join(dir, '02.sql'), 'DROP TABLE users;');
+  writeFileSync(join(dir, '03.sql'), '-- devops:destructive\r\nDELETE FROM users;');
+  return { ...box, digest: box.pack(JSON.stringify(config)) };
+}
+
+test('app-factory selects only the requested stage, SQL and public smoke parameters', t => {
+  const { root, delivery, digest, verify, execute } = factoryArtifact(t);
+  for (const stage of ['staging', 'production']) {
+    const result = verify(digest, stage);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.output, 'target=cloudflare-worker\nbackup_bucket=factory-backups\nsmoke_url=' +
+      factory.smoke.url[stage] + '\nexpect_status=204\n');
+    assert.deepEqual(readdirSync(delivery).sort(), ['migrations-0', 'worker.mjs', 'wrangler.json']);
+    assert.deepEqual(readdirSync(join(delivery, 'migrations-0')).sort(), ['01.sql', '02.sql', '03.sql']);
+    assert.deepEqual(JSON.parse(readFileSync(join(delivery, 'wrangler.json'))), {
+      main: 'worker.mjs', compatibility_flags: ['nodejs_compat'], compatibility_date: '2026-01-12',
+      env: { [stage]: { name: 'app-factory-' + stage, d1_databases: [{
+        binding: 'DB', database_name: 'app-factory', database_id: factory.d1[0].database_id[stage],
+        migrations_dir: 'migrations-0'
+      }] } }
+    });
+  }
+  writeFileSync(join(root, 'curl'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$GITHUB_OUTPUT"\nprintf "%s" "$STATUS"\nexit "$CODE"\n', { mode: 0o755 });
+  const smoke = (STATUS, CODE = '0') => execute(step(release, 'Smoke test Worker'), {
+    SMOKE_URL: factory.smoke.url.production, EXPECT_STATUS: '204', PATH: root + ':' + process.env.PATH, STATUS, CODE
+  }, true);
+  const ok = smoke('204');
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.deepEqual(ok.output.trim().split('\n'), ['--disable', '--silent', '--globoff', '--proto', '=https',
+    '--max-time', '30', '--output', '/dev/null', '--write-out', '%{http_code}', '--', factory.smoke.url.production]);
+  assert.notEqual(smoke('200').status, 0);
+  assert.notEqual(smoke('204', '1').status, 0);
+});
+
+const encryptionKey = Buffer.from('canary-backup-key'.padEnd(32, '!')).toString('base64');
+const row = "INSERT INTO users VALUES ('canary-sql-row');";
+function migrationRunner(t, config) {
+  const { root, digest, verify, execute } = factoryArtifact(t, config);
+  const verified = verify(digest, 'production');
+  assert.equal(verified.status, 0, verified.stderr);
+  const bin = join(root, 'hub/deploy/wrangler/node_modules/.bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'wrangler'), readFileSync('tests/fixtures/wrangler'), { mode: 0o755 });
+  const LOG = join(root, 'log'), GITHUB_STEP_SUMMARY = join(root, 'summary');
+  return (PENDING, extra = {}) => {
+    writeFileSync(LOG, '');
+    writeFileSync(GITHUB_STEP_SUMMARY, '');
+    const result = execute(step(release, 'Migrate D1'), {
+      STAGE: 'production', GITHUB_REPOSITORY: 'org/app-factory', GITHUB_SHA: 'a'.repeat(40),
+      BACKUP_BUCKET: factory.backup_bucket, BACKUP_ENCRYPTION_KEY: encryptionKey,
+      CLOUDFLARE_API_TOKEN: 'fake', CLOUDFLARE_ACCOUNT_ID: 'fake',
+      LOG, ROW: row, GITHUB_STEP_SUMMARY, PENDING, ...extra
+    }, true);
+    const summary = readFileSync(GITHUB_STEP_SUMMARY, 'utf8');
+    for (const value of [result.stdout, result.stderr, result.output, summary]) {
+      assert.ok(!value.includes(encryptionKey) && !value.includes('canary-backup-key'));
+      assert.ok(!value.includes('canary-sql-row'));
+    }
+    const log = readFileSync(LOG, 'utf8').trim().split('\n');
+    if (log.includes('export')) {
+      const plain = readFileSync(LOG + '.path', 'utf8');
+      assert.equal(existsSync(plain), false);
+      assert.equal(existsSync(plain + '.enc'), false);
+    }
+    return { ...result, summary, log, LOG };
+  };
+}
+
+test('D1 refuses without both destructive approvals or a valid key, and skips empty plans', t => {
+  const run = migrationRunner(t);
+  for (const [file, extra, message] of [
+    ['02.sql', { ALLOW_DESTRUCTIVE: 'true' }, /devops:destructive/],
+    ['03.sql', {}, /allow-destructive/],
+    ['03.sql,02.sql', { ALLOW_DESTRUCTIVE: 'true' }, /devops:destructive/],
+    ['01.sql', { BACKUP_ENCRYPTION_KEY: '' }, /BACKUP_ENCRYPTION_KEY/],
+    ['01.sql', { BACKUP_ENCRYPTION_KEY: encryptionKey + '!' }, /BACKUP_ENCRYPTION_KEY/],
+    ['unknown.sql', {}, /Missing pending/]
+  ]) {
+    const result = run(file, extra);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, message);
+    assert.deepEqual(result.log, ['list']);
+  }
+  const empty = run('', { BACKUP_ENCRYPTION_KEY: '' });
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.deepEqual(empty.log, ['list']);
+  assert.equal(empty.summary, 'D1 pending 0, destructive 0\n\n');
+});
+
+test('D1 uploads a decryptable authenticated export before cleanup and apply', t => {
+  const run = migrationRunner(t);
+  const result = run('01.sql,03.sql', { ALLOW_DESTRUCTIVE: 'true' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.log, ['list', 'info', 'export', 'put', 'apply', 'plaintext gone']);
+  const object = readFileSync(result.LOG + '.object', 'utf8');
+  assert.match(object, /^factory-backups\/org\/app-factory\/app-factory\/\d{4}-\d\d-\d\dT[\d:.]+Z-a{40}\.sql\.enc$/);
+  assert.equal(result.summary, 'D1 pending 2, destructive 1\n\nBookmark `001-ABC` · Backup `' + object + '`\n\nD1 applied 2\n\n');
+  const bytes = readFileSync(result.LOG + '.enc');
+  assert.ok(!bytes.includes(row));
+  const decipher = createDecipheriv('aes-256-gcm', Buffer.from(encryptionKey, 'base64'), bytes.subarray(0, 12));
+  decipher.setAuthTag(bytes.subarray(-16));
+  assert.equal(Buffer.concat([decipher.update(bytes.subarray(12, -16)), decipher.final()]).toString(), row);
+});
+
+test('D1 fails closed and cleans temporary exports on noisy tool failures', t => {
+  const run = migrationRunner(t);
+  const order = ['list', 'info', 'export', 'put', 'apply'];
+  for (const FAIL of ['export', 'put', 'apply']) {
+    const result = run('01.sql', { FAIL });
+    assert.notEqual(result.status, 0);
+    assert.deepEqual(result.log.filter(item => item !== 'plaintext gone'), order.slice(0, order.indexOf(FAIL) + 1));
+    if (FAIL === 'apply') assert.match(result.summary, /001-ABC/);
+  }
+});
+
+test('D1 preflights every binding before mutating the first database', t => {
+  const second = { ...factory.d1[0], binding: 'DB2', database_name: 'secondary',
+    database_id: { staging: 's2', production: 'p2' } };
+  const run = migrationRunner(t, { ...factory, d1: [...factory.d1, second] });
+  const result = run('01.sql');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /devops:destructive/);
+  assert.deepEqual(result.log, ['list', 'list']);
+  assert.equal(result.summary, 'D1 pending 2, destructive 1\n\n');
+});
+
+test('D1 refuses missing migration directories and nested SQL outside the flat file contract', t => {
+  const { root, verify, pack } = sandbox(t);
+  writeFileSync(join(root, 'dist/worker.mjs'), '');
+  const config = JSON.stringify(factory);
+  assert.match(verify(pack(config)).stderr, /Missing D1 migrations/);
+  const dir = join(root, 'dist/db/migrations/nested');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, '01.sql'), 'SELECT 1;');
+  assert.match(verify(pack(config)).stderr, /Invalid migration path/);
 });
