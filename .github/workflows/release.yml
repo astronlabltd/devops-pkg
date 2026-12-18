@@ -39,7 +39,7 @@ permissions:
   contents: read
 
 env:
-  HUB_REF: '4fe6aa36452e7dfa0052c28cccd0d4a76ac0010c'
+  HUB_REF: '46bc4855a537e3de9705b68138040ad52b3757be'
 
 concurrency:
   group: release-${{ github.repository }}-${{ inputs.environment }}
