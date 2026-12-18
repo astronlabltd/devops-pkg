@@ -1,0 +1,5 @@
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: wrangler deploy --no-bundle --config dist/wrangler.toml

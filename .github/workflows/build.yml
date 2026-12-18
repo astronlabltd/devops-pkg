@@ -1,0 +1,103 @@
+name: Build
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: '["ubuntu-24.04"]'
+      ci-script:
+        type: string
+        default: scripts/ci.sh
+      artifact-path:
+        type: string
+        default: dist
+    outputs:
+      artifact-name:
+        value: ${{ jobs.build.outputs.artifact-name }}
+      digest:
+        value: ${{ jobs.build.outputs.digest }}
+
+permissions:
+  contents: read
+
+jobs:
+  labels:
+    runs-on: ubuntu-24.04
+    outputs:
+      runner: ${{ steps.check.outputs.runner }}
+    steps:
+      - id: check
+        env:
+          LABELS: ${{ inputs.runner }}
+        shell: python3 -I {0}
+        run: |
+          import json, os
+          labels = json.loads(os.environ['LABELS'])
+          hosted = ('ubuntu-latest', 'ubuntu-24.04', 'ubuntu-22.04',
+                    'macos-latest', 'macos-15', 'macos-14',
+                    'windows-latest', 'windows-2025', 'windows-2022')
+          if labels not in [[label] for label in hosted] + [
+              ['self-hosted', 'app-factory'], ['self-hosted', 'ios-mac']
+          ]:
+              raise SystemExit('Unsupported runner labels')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('runner=' + json.dumps(labels), file=output)
+
+  build:
+    needs: labels
+    runs-on: ${{ fromJSON(needs.labels.outputs.runner) }}
+    outputs:
+      artifact-name: ${{ steps.pack.outputs.name }}
+      digest: ${{ steps.pack.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run caller CI
+        shell: bash
+        env:
+          CI_SCRIPT: ${{ inputs.ci-script }}
+        run: bash -- "$CI_SCRIPT"
+      - id: pack
+        shell: python3 -I {0}
+        env:
+          ARTIFACT_PATH: ${{ inputs.artifact-path }}
+        run: |
+          import hashlib, io, os, tarfile
+          from pathlib import Path
+
+          root = Path(os.environ['ARTIFACT_PATH']).resolve()
+          if not root.is_dir() or Path.cwd() not in root.parents:
+              raise SystemExit('Expected an artifact directory inside the workspace')
+          config = Path('.devops/deploy.json')
+          # Verify-only callers have no deploy file.
+          data = config.read_bytes() if config.exists() else b'{"target":"none"}'
+          archive = Path(os.environ['RUNNER_TEMP']) / 'build.tar'
+          with tarfile.open(archive, 'x', format=tarfile.PAX_FORMAT) as tar:
+              manifest = tarfile.TarInfo('.devops/deploy.json')
+              manifest.size = len(data)
+              tar.addfile(manifest, io.BytesIO(data))
+              for path in sorted(root.rglob('*'), key=lambda p: p.relative_to(root).as_posix()):
+                  if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                      raise SystemExit('Only regular files are supported')
+                  if path.is_file():
+                      name = path.relative_to(root).as_posix()
+                      if name == '.devops/deploy.json':
+                          continue
+                      info = tarfile.TarInfo(name)
+                      info.size = path.stat().st_size
+                      with path.open('rb') as source:
+                          tar.addfile(info, source)
+          with archive.open('rb') as source:
+              digest = hashlib.file_digest(source, 'sha256').hexdigest()
+          archive.with_suffix('.tar.sha256').write_bytes((digest + '  build.tar\n').encode())
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('name=build-' + os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT'], file=output)
+              print('digest=' + digest, file=output)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: |
+            ${{ runner.temp }}/build.tar
+            ${{ runner.temp }}/build.tar.sha256
+          if-no-files-found: error

@@ -1,0 +1,5 @@
+jobs:
+  release:
+    runs-on: self-hosted
+    steps:
+      - run: ./ci.sh
