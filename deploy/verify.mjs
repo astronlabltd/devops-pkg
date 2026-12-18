@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, createReadStream, createWriteStream, fstatSync, mkdirSync, openSync,
   readFileSync, readSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseManifest } from './manifest.mjs';
 import { pipeline } from 'node:stream/promises';
 
 const { RUNNER_TEMP, EXPECTED, STAGE, GITHUB_OUTPUT } = process.env;
@@ -91,49 +92,54 @@ function indexTar() {
   }
 }
 
-function parseManifest(bytes) {
-  let config;
-  try {
-    const text = utf8.decode(bytes);
-    config = JSON.parse(text);
-    // The schema admits only a flat object of strings. Count separators
-    // outside JSON strings to catch duplicate keys, including escaped names.
-    const separators = text.replace(/"(?:[^"\\]|\\.)*"/g, '').split(':').length - 1;
-    if (!config || Array.isArray(config) || typeof config !== 'object' ||
-        separators !== Object.keys(config).length) throw Error();
-  } catch {
-    throw Error('Invalid deploy JSON');
-  }
-  const schema = JSON.parse(readFileSync(new URL('../schemas/deploy.schema.json', import.meta.url)));
-  const matches = rule => Object.keys(config).length === rule.required.length &&
-    rule.required.every(key => {
-      const field = rule.properties[key];
-      const value = config[key];
-      return Object.hasOwn(config, key) && typeof value === 'string' &&
-        ('const' in field ? value === field.const : new RegExp(field.pattern).test(value));
-    });
-  if (schema.oneOf.filter(matches).length !== 1) throw Error('Invalid deploy configuration');
-  return config;
-}
-
 const files = indexTar();
 const manifest = files.get('.devops/deploy.json');
 if (!manifest || manifest.size > 4096) throw Error('Missing or oversized deploy manifest');
-const { target, name } = parseManifest(read(manifest.offset, manifest.size));
+const config = parseManifest(utf8.decode(read(manifest.offset, manifest.size)));
+const { target, name, d1, smoke } = config;
 closeSync(fd);
 mkdirSync(delivery, { mode: 0o700 });
-const payload = { 'cloudflare-worker': 'worker.mjs', 'android-aab': 'app.aab' }[target];
-if (payload) {
-  const member = files.get(payload);
-  if (!member) throw Error('Missing ' + payload);
+
+async function extract(key, destination) {
+  const member = files.get(key);
+  if (!member) throw Error('Missing ' + key);
   const { offset, size } = member;
   const source = size ? createReadStream(archive, { start: offset, end: offset + size - 1 }) : [];
-  await pipeline(source, createWriteStream(join(delivery, payload), { flags: 'wx' }));
+  await pipeline(source, createWriteStream(join(delivery, destination), { flags: 'wx' }));
 }
+
+const payload = { 'cloudflare-worker': 'worker.mjs', 'android-aab': 'app.aab' }[target];
+if (payload) await extract(payload, payload);
+const outputs = ['target=' + target];
 if (target === 'cloudflare-worker') {
+  if (!['staging', 'production'].includes(STAGE)) throw Error('Invalid stage');
+  const worker = { name: name + '-' + STAGE };
+  if (d1) {
+    worker.d1_databases = [];
+    for (const [i, db] of d1.entries()) {
+      const dir = 'migrations-' + i;
+      mkdirSync(join(delivery, dir));
+      const prefix = db.migrations_dir + '/';
+      let count = 0;
+      for (const key of files.keys()) {
+        if (!key.startsWith(prefix) || !/\.sql$/i.test(key)) continue;
+        const file = key.slice(prefix.length);
+        if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*\.sql$/.test(file)) throw Error('Invalid migration path');
+        await extract(key, join(dir, file));
+        count++;
+      }
+      if (!count) throw Error('Missing D1 migrations');
+      worker.d1_databases.push({
+        binding: db.binding, database_name: db.database_name,
+        database_id: db.database_id[STAGE], migrations_dir: dir
+      });
+    }
+    outputs.push('backup_bucket=' + config.backup_bucket);
+  }
+  if (smoke) outputs.push('smoke_url=' + smoke.url[STAGE], 'expect_status=' + smoke.expect_status);
   writeFileSync(join(delivery, 'wrangler.json'), JSON.stringify({
-    main: 'worker.mjs', compatibility_date: '2025-01-01',
-    env: { [STAGE]: { name: name + '-' + STAGE } }
+    main: 'worker.mjs', compatibility_date: config.compatibility_date ?? '2025-01-01',
+    compatibility_flags: config.compatibility_flags, env: { [STAGE]: worker }
   }));
 }
-appendFileSync(GITHUB_OUTPUT, 'target=' + target + '\n');
+appendFileSync(GITHUB_OUTPUT, outputs.join('\n') + '\n');

@@ -4,22 +4,145 @@
     {
       "type": "object",
       "additionalProperties": false,
-      "required": ["target"],
-      "properties": { "target": { "const": "none" } }
-    },
-    {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["target"],
-      "properties": { "target": { "const": "android-aab" } }
-    },
-    {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["target", "name"],
+      "required": [
+        "target"
+      ],
       "properties": {
-        "target": { "const": "cloudflare-worker" },
-        "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,50}$" }
+        "target": {
+          "const": "none"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target"
+      ],
+      "properties": {
+        "target": {
+          "const": "android-aab"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "name"
+      ],
+      "properties": {
+        "target": {
+          "const": "cloudflare-worker"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,50}$"
+        },
+        "compatibility_date": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$"
+        },
+        "compatibility_flags": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          }
+        },
+        "backup_bucket": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$"
+        },
+        "d1": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "binding",
+              "database_name",
+              "database_id",
+              "migrations_dir"
+            ],
+            "properties": {
+              "binding": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+              },
+              "database_name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+              },
+              "database_id": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "staging",
+                  "production"
+                ],
+                "properties": {
+                  "staging": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+                  },
+                  "production": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+                  }
+                }
+              },
+              "migrations_dir": {
+                "type": "string",
+                "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*$"
+              }
+            }
+          }
+        },
+        "smoke": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "url",
+            "expect_status"
+          ],
+          "properties": {
+            "url": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "staging",
+                "production"
+              ],
+              "properties": {
+                "staging": {
+                  "type": "string",
+                  "pattern": "^https://(?:[A-Za-z0-9][A-Za-z0-9-]*\\.)+[A-Za-z]{2,63}(?:/[A-Za-z0-9_./~%-]*)?$"
+                },
+                "production": {
+                  "type": "string",
+                  "pattern": "^https://(?:[A-Za-z0-9][A-Za-z0-9-]*\\.)+[A-Za-z]{2,63}(?:/[A-Za-z0-9_./~%-]*)?$"
+                }
+              }
+            },
+            "expect_status": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 599
+            }
+          }
+        }
+      },
+      "dependentRequired": {
+        "d1": [
+          "backup_bucket"
+        ],
+        "backup_bucket": [
+          "d1"
+        ]
       }
     }
   ]

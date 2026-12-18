@@ -23,8 +23,8 @@ function sandbox(t) {
   const incoming = join(temp, 'incoming');
   const delivery = join(temp, 'delivery');
   mkdirSync(incoming, { recursive: true });
-  for (const dir of ['deploy', 'schemas']) mkdirSync(join(root, 'hub', dir), { recursive: true });
-  for (const file of ['deploy/verify.mjs', 'schemas/deploy.schema.json'])
+  for (const dir of ['deploy', 'schemas', 'scripts']) mkdirSync(join(root, 'hub', dir), { recursive: true });
+  for (const file of ['deploy/verify.mjs', 'deploy/manifest.mjs', 'schemas/deploy.schema.json', 'scripts/release-d1.mjs'])
     copyFileSync(file, join(root, 'hub', file));
   mkdirSync(join(root, 'dist'));
   mkdirSync(join(root, '.devops'));
@@ -47,9 +47,9 @@ function sandbox(t) {
     assert.match(result.output, /^name=build-1-2\ndigest=[0-9a-f]{64}\n$/);
     return result.output.trim().split('digest=')[1];
   }
-  function verify(digest) {
+  function verify(digest, STAGE = 'staging') {
     rmSync(delivery, { recursive: true, force: true });
-    return execute(step(release, 'verify'), { EXPECTED: digest, STAGE: 'staging' }, true);
+    return execute(step(release, 'verify'), { EXPECTED: digest, STAGE }, true);
   }
   return { root, delivery, incoming, execute, pack, verify };
 }

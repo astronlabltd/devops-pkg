@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parseManifest } from '../deploy/manifest.mjs';
 import { parseArgs } from 'node:util';
 
 const workflow = '.github/workflows/ci.yml';
@@ -94,14 +95,7 @@ export function audit(dir, options = {}) {
     if (tier === 'release') {
       const data = get(manifest);
       if (data === null) return result('missing');
-      const config = JSON.parse(data);
-      const schema = JSON.parse(read(new URL('../schemas/deploy.schema.json', import.meta.url)));
-      if (!schema.oneOf.some(rule => Object.keys(config).length === rule.required.length &&
-          rule.required.every(key => {
-            const field = rule.properties[key];
-            return typeof config[key] === 'string' && (field.const !== undefined
-              ? config[key] === field.const : new RegExp(field.pattern).test(config[key]));
-          }))) return result('broken');
+      parseManifest(data);
     }
     return result(ci === render(tier, pin(dir, options) ?? sha) ? 'ok' : 'stale');
   } catch {
