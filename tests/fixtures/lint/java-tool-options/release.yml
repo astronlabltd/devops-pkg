@@ -1,0 +1,8 @@
+env:
+  JAVA_TOOL_OPTIONS: bad
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - shell: bash
+        run: exit 1

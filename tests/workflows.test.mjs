@@ -248,6 +248,19 @@ test('first release step requires the hosted runner context even on a matching l
   }
 });
 
+test('release tools and schemas match HUB_REF when available locally', t => {
+  const ref = release.env.HUB_REF;
+  assert.match(ref, /^[a-f0-9]{40}$/);
+  const git = (...args) => spawnSync('git', args, {
+    encoding: 'utf8', env: { ...process.env, GIT_NO_LAZY_FETCH: '1' }
+  });
+  const pin = git('cat-file', '-e', ref + '^{commit}');
+  if (pin.error) throw pin.error;
+  if (pin.status !== 0) return t.skip('HUB_REF is absent from local history');
+  const diff = git('diff', '--exit-code', ref, 'HEAD', '--', 'deploy', 'schemas');
+  assert.equal(diff.status, 0, diff.stderr || diff.stdout);
+});
+
 test('Worker install and deploy use only the locked hub tool directory', t => {
   const { root, delivery, pack, verify, execute } = sandbox(t);
   const manifest = JSON.parse(readFileSync('deploy/wrangler/package.json'));
@@ -258,7 +271,6 @@ test('Worker install and deploy use only the locked hub tool directory', t => {
   for (const [name, entry] of Object.entries(lock.packages)) {
     if (name) assert.match(entry.integrity, /^sha512-/);
   }
-  assert.match(release.env.HUB_REF, /^[a-f0-9]{40}$/);
   writeFileSync(join(root, 'dist/worker.mjs'), 'export default {};');
   assert.equal(verify(pack('{"target":"cloudflare-worker","name":"test"}')).status, 0);
   const prefix = join(root, 'hub/deploy/wrangler');

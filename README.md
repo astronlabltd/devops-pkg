@@ -95,7 +95,9 @@ For Android supply `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID
 
 Reusable workflows run in the caller's repository context. The hub uses a separate `HUB_REF` in [release.yml](.github/workflows/release.yml) so the checkout of `astronlabltd/devops-pkg` always supplies the reviewed verifier, schema, signer and [Wrangler lockfile](deploy/wrangler/package-lock.json). Every caller needs read access to that hub commit through the checkout token, including for verify-only releases. A caller-scoped token may lack access to a separate private hub.
 
-For a hub release, commit the reviewed tools, schema and dependency files first. Set `HUB_REF` to that commit's full lowercase SHA in the workflow commit. Check that `git diff "$HUB_REF" HEAD -- deploy schemas` is empty with the workflow pin assigned to the shell variable. Lint checks the pin format, repository, checkout options and install command offline. Pin callers to the workflow commit. Keep both commits reachable when publishing the hub.
+For a hub release, commit the reviewed tools, schema and dependency files first. Set `HUB_REF` to that commit's full lowercase SHA in the workflow commit. Pin callers to the workflow commit. Keep both commits reachable. Merge the branch, never squash it. Tag each `HUB_REF` commit as `tools-<sha7>` using the first seven characters of its SHA and publish the tag with the release.
+
+The self-test reads `HUB_REF` from the release workflow and requires `git diff --exit-code "$HUB_REF" HEAD -- deploy schemas` to pass. Local tests run the same check when the pinned commit is available. Lint checks the pin format, repository, checkout options and install command offline.
 
 ## Provision caller secrets
 

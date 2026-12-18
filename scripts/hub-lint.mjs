@@ -57,6 +57,14 @@ function checkRun(script, reject) {
 }
 
 const sha = /^[0-9a-f]{40}$/;
+const unsafeEnv = /^(?:(?:BASH_ENV|ENV|NODE_OPTIONS|JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS)$|LD_|DYLD_|PYTHON|NPM_CONFIG_)/i;
+const incoming = '${{ runner.temp }}/incoming';
+function safeUploadPath(path) {
+  // Each upload pattern must stay under runner.temp, even in a multiline list.
+  return typeof path === 'string' && path.split('\n').every(pattern =>
+    /^\$\{\{ runner\.temp \}\}\/[\w.*?/-]+$/.test(pattern) && !pattern.split('/').includes('..'));
+}
+
 const mapping = value => typeof value === 'object' && !Array.isArray(value);
 const hubInputs = {
   repository: 'astronlabltd/devops-pkg',
@@ -68,9 +76,16 @@ const hubInputs = {
 function checkReleaseJob(job, root, reject) {
   if (job['runs-on'] !== 'ubuntu-24.04') reject('release requires ubuntu-24.04');
   if (!Array.isArray(job.steps)) return reject('release requires explicit steps');
-  let checkedOut = false, installed = false;
+  let downloaded = false, checkedOut = false, installed = false;
   for (const [index, step] of job.steps.entries()) {
     const rejectStep = reason => reject('step ' + (index + 1) + ': ' + reason);
+    if (step.uses?.startsWith('actions/download-artifact@')) {
+      if (step.with?.path !== incoming) rejectStep('require artifact download path ' + incoming);
+      if (checkedOut) rejectStep('require artifact download before hub checkout');
+      downloaded = true;
+    }
+    if (step.uses?.startsWith('actions/upload-artifact@') && !safeUploadPath(step.with?.path))
+      rejectStep('require artifact upload path under ${{ runner.temp }}');
     if (step.uses?.startsWith('actions/checkout@')) {
       if (checkedOut || !mapping(step.with) ||
           Object.keys(step).some(k => !['name', 'uses', 'with'].includes(k)) ||
@@ -95,6 +110,7 @@ function checkReleaseJob(job, root, reject) {
     if (step.run === install) installed = true;
     if (step.run.includes(deploy) && !installed) rejectStep('require ' + install + ' before deploy');
   }
+  if (downloaded && !checkedOut) reject('require pinned hub checkout after artifact download');
 }
 
 export function lintFile(file, text) {
@@ -136,7 +152,7 @@ export function lintFile(file, text) {
       if (lower === 'env') {
         if (!mapping(value)) reject('require explicit release env mapping');
         else for (const name of Object.keys(value)) {
-          if (/^(?:BASH_ENV$|ENV$|NODE_OPTIONS$|LD_|DYLD_|PYTHON)/i.test(name))
+          if (unsafeEnv.test(name))
             reject('unsafe release env key ' + name);
           if (name.toUpperCase() === 'HUB_REF' &&
               (value !== root.env || name !== 'HUB_REF' || !sha.test(value[name])))

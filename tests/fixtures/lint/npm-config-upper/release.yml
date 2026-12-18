@@ -1,0 +1,8 @@
+env:
+  NPM_CONFIG_USERCONFIG: bad
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - shell: bash
+        run: exit 1

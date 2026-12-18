@@ -8,6 +8,13 @@ const expectations = {
   tojson: 'access secrets', 'shell-leak': 'caller path', 'job-permissions': 'job-level',
   'missing-permissions': 'top-level permissions', defaults: 'context: defaults',
   'release-token': 'id-token disabled', 'bad-hub-ref': '40-character SHA', env: 'unsafe release env',
+  'java-tool-options': 'unsafe release env key JAVA_TOOL_OPTIONS',
+  'jdk-java-options': 'unsafe release env key JDK_JAVA_OPTIONS',
+  'java-options': 'unsafe release env key _JAVA_OPTIONS',
+  'npm-config': 'unsafe release env key npm_config_prefix',
+  'npm-config-upper': 'unsafe release env key NPM_CONFIG_USERCONFIG',
+  'download-hub': 'download path', 'late-download': 'download before hub checkout',
+  'upload-workspace': 'upload path',
   'no-shell': 'explicit shell', 'other-shell': 'explicit shell', 'wrong-prefix': '--prefix',
   'old-install': 'require npm ci', 'no-checkout': 'pinned hub checkout',
   'id-token': 'only contents', secrets: 'access secrets', bracket: 'access secrets',
@@ -52,12 +59,31 @@ test('build requires exactly contents read and rejects the entire secrets contex
 });
 
 test('release rejects unsafe env at workflow, job and step scope', () => {
-  for (const key of ['BASH_ENV', 'ENV', 'NODE_OPTIONS', 'LD_PRELOAD', 'DYLD_LIBRARY_PATH', 'PYTHON', 'pythonpath']) {
+  for (const key of [
+    'BASH_ENV', 'ENV', 'NODE_OPTIONS', 'LD_PRELOAD', 'DYLD_LIBRARY_PATH', 'PYTHON', 'pythonpath',
+    'Java_Tool_Options', 'jdk_java_options', '_Java_Options', 'Npm_Config_', 'nPm_cOnFiG_cache'
+  ]) {
     for (const [anchor, indent] of [['  HUB_REF:', 2], ['    runs-on:', 6], ['          HOST:', 10]]) {
       const env = (indent === 6 ? '    env:\n' : '') + ' '.repeat(indent) + "'" + key + "': bad\n";
       const errors = lintFile('release.yml', release.replace(anchor, env + anchor));
       assert.match(errors.join(), /unsafe release env/, key + ' at ' + indent);
     }
+  }
+});
+
+test('release keeps all artifact paths outside the workspace', () => {
+  const incoming = '${{ runner.temp }}/incoming';
+  const signed = '${{ runner.temp }}/delivery/signed.aab';
+  for (const path of ['hub/deploy', './dist', '${{ github.workspace }}/dist', '${{ runner.temp }}/../hub',
+    '${{ runner.temp }}/${{ inputs.artifact-name }}', '|\n            ' + signed + '\n            hub/deploy']) {
+    for (const original of [incoming, signed]) {
+      const changed = release.replace('path: ' + original, 'path: ' + path);
+      assert.match(lintFile('release.yml', changed).join(), /artifact .*path/, path);
+    }
+  }
+  for (const path of ['', 'path: ' + incoming + '/extra', 'path: ${{runner.temp}}/incoming']) {
+    const changed = release.replace('path: ' + incoming, path);
+    assert.match(lintFile('release.yml', changed).join(), /download path/);
   }
 });
 

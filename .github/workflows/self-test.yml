@@ -9,11 +9,22 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
       - run: node scripts/hub-lint.mjs
+      - name: Compare release tools and schemas with HUB_REF
+        shell: bash
+        run: |
+          HUB_REF=$(node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { parseWorkflow } from "./scripts/workflow-yaml.mjs";
+            const { root } = parseWorkflow(readFileSync(".github/workflows/release.yml", "utf8"));
+            console.log(root.env.HUB_REF);
+          ')
+          git diff --exit-code "$HUB_REF" HEAD -- deploy schemas
       - run: node --test
   build:
     uses: ./.github/workflows/build.yml
