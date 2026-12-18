@@ -292,6 +292,7 @@ test('Worker install and deploy use only the locked hub tool directory', t => {
 const factory = {
   target: 'cloudflare-worker', name: 'app-factory',
   compatibility_date: '2026-01-12', compatibility_flags: ['nodejs_compat'],
+  keep_vars: true, triggers: { crons: ['0 * * * *'] },
   backup_bucket: 'factory-backups',
   d1: [{ binding: 'DB', database_name: 'app-factory', migrations_dir: 'db/migrations',
     database_id: { staging: 'test-id', production: 'live-id' } }],
@@ -324,6 +325,7 @@ test('app-factory selects only the requested stage, SQL and public smoke paramet
     assert.deepEqual(readdirSync(join(delivery, 'migrations-0')).sort(), ['01.sql', '02.sql', '03.sql']);
     assert.deepEqual(JSON.parse(readFileSync(join(delivery, 'wrangler.json'))), {
       main: 'worker.mjs', compatibility_flags: ['nodejs_compat'], compatibility_date: '2026-01-12',
+      keep_vars: true, triggers: factory.triggers,
       env: { [stage]: { name: 'app-factory-' + stage, d1_databases: [{
         binding: 'DB', database_name: 'app-factory', database_id: factory.d1[0].database_id[stage],
         migrations_dir: 'migrations-0'
@@ -340,6 +342,31 @@ test('app-factory selects only the requested stage, SQL and public smoke paramet
     '--max-time', '30', '--output', '/dev/null', '--write-out', '%{http_code}', '--', factory.smoke.url.production]);
   assert.notEqual(smoke('200').status, 0);
   assert.notEqual(smoke('204', '1').status, 0);
+});
+
+test('unprovisioned D1 bindings block only the selected stage before release outputs', t => {
+  const secondary = { ...factory.d1[0], binding: 'DB2', database_name: 'secondary',
+    database_id: { staging: 'second-id', production: null } };
+  const { verify, pack, digest, delivery } = factoryArtifact(t, {
+    ...factory, keep_vars: false, d1: [...factory.d1, secondary]
+  });
+  const staging = verify(digest, 'staging');
+  assert.equal(staging.status, 0, staging.stderr);
+  assert.equal(JSON.parse(readFileSync(join(delivery, 'wrangler.json'))).keep_vars, false);
+  const production = verify(digest, 'production');
+  assert.notEqual(production.status, 0);
+  assert.match(production.stderr, /DB2.*database_id.*production/);
+  assert.equal(production.output, '');
+  assert.equal(existsSync(delivery), false);
+
+  secondary.database_id.staging = null;
+  const both = pack(JSON.stringify({ ...factory, d1: [secondary] }));
+  for (const stage of ['staging', 'production']) {
+    const result = verify(both, stage);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, new RegExp('DB2.*database_id.*' + stage));
+    assert.equal(result.output, '');
+  }
 });
 
 const encryptionKey = Buffer.from('canary-backup-key'.padEnd(32, '!')).toString('base64');

@@ -55,3 +55,23 @@ test('closed nested schema rejects incorrect stage maps, duplicate keys and unsa
   ]) assert.throws(() => parseManifest(JSON.stringify({ ...config, ...change })), /Invalid deploy/);
   assert.throws(() => parseManifest(JSON.stringify(config).replace('"stage-id"', '"s","staging":"x"')), /Invalid deploy/);
 });
+
+test('Worker schedules and variable preservation use a closed, typed manifest', () => {
+  const worker = { target: 'cloudflare-worker', name: 'example' };
+  const parse = change => parseManifest(JSON.stringify({ ...worker, ...change }));
+  const hourly = '0 * * * *';
+  for (const keep_vars of [true, false]) {
+    const triggers = { crons: [hourly, '*/15 9-17 * 1,12 2-6', '59 23 31 12 7'] };
+    assert.deepEqual(parse({ keep_vars, triggers }), { ...worker, keep_vars, triggers });
+  }
+  for (const change of [
+    { keep_vars: 'false' }, { keep_vars: 1 }, { triggers: {} }, { crons: [hourly] },
+    { triggers: { crons: [hourly], routes: [] } },
+    ...[[], hourly, [hourly, hourly], [null], [42]].map(crons => ({ triggers: { crons } }))
+  ]) assert.throws(() => parse(change), /Invalid deploy/);
+  for (const cron of [
+    '@hourly', '* * * *', '* * * * * *', '60 * * * *', '1 24 * * *', '* * 0 * *',
+    '* * 32 * *', '* * * 13 *', '* * * * 8', '*/0 * * * *', '*/99 * * * *',
+    '1,,3 * * * *', '1 18-4 * * *', '0 0 * * 1-9', '0 * * * *\n', '0 * * * *;'
+  ]) assert.throws(() => parse({ triggers: { crons: [hourly, cron] } }), /Invalid deploy/, cron);
+});

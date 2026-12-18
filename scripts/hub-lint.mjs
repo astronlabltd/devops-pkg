@@ -141,7 +141,12 @@ function checkReleaseJob(job, root, reject) {
     } else checkRun(step.run, rejectStep);
     if (step.run.includes('$GITHUB_WORKSPACE/hub/') && !checkedOut)
       rejectStep('require pinned hub checkout before using hub files');
-    if (step.run === verify && step.id === 'verify' && step.env?.STAGE === migrationEnv.STAGE) verified = true;
+    if (step.run === verify) {
+      if (verified || step.id !== 'verify' || step.env?.STAGE !== migrationEnv.STAGE ||
+          Object.keys(step).some(k => !['name', 'id', 'env', 'shell', 'run'].includes(k)))
+        rejectStep('require unconditional verification of the selected stage before release');
+      verified = true;
+    }
     if (step.run === install && step.if === worker) installed = true;
     if (step.run.includes(deploy)) {
       if (!installed) rejectStep('require ' + install + ' before deploy');

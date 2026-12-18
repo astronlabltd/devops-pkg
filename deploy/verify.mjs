@@ -98,6 +98,13 @@ if (!manifest || manifest.size > 4096) throw Error('Missing or oversized deploy 
 const config = parseManifest(utf8.decode(read(manifest.offset, manifest.size)));
 const { target, name, d1, smoke } = config;
 closeSync(fd);
+if (target === 'cloudflare-worker') {
+  if (!['staging', 'production'].includes(STAGE)) throw Error('Invalid stage');
+  for (const db of d1 ?? []) {
+    if (db.database_id[STAGE] === null)
+      throw Error('D1 binding ' + db.binding + ' has no database_id for ' + STAGE + '. Provision it before release.');
+  }
+}
 mkdirSync(delivery, { mode: 0o700 });
 
 async function extract(key, destination) {
@@ -112,7 +119,6 @@ const payload = { 'cloudflare-worker': 'worker.mjs', 'android-aab': 'app.aab' }[
 if (payload) await extract(payload, payload);
 const outputs = ['target=' + target];
 if (target === 'cloudflare-worker') {
-  if (!['staging', 'production'].includes(STAGE)) throw Error('Invalid stage');
   const worker = { name: name + '-' + STAGE };
   if (d1) {
     worker.d1_databases = [];
@@ -139,7 +145,8 @@ if (target === 'cloudflare-worker') {
   if (smoke) outputs.push('smoke_url=' + smoke.url[STAGE], 'expect_status=' + smoke.expect_status);
   writeFileSync(join(delivery, 'wrangler.json'), JSON.stringify({
     main: 'worker.mjs', compatibility_date: config.compatibility_date ?? '2025-01-01',
-    compatibility_flags: config.compatibility_flags, env: { [STAGE]: worker }
+    compatibility_flags: config.compatibility_flags, keep_vars: config.keep_vars,
+    triggers: config.triggers, env: { [STAGE]: worker }
   }));
 }
 appendFileSync(GITHUB_OUTPUT, outputs.join('\n') + '\n');

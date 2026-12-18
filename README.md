@@ -91,7 +91,9 @@ For app-factory, put the compiled `worker.mjs` and `db/migrations/*.sql` under t
 {
   "target": "cloudflare-worker",
   "name": "app-factory",
-  "compatibility_date": "2026-01-12",
+  "compatibility_date": "2026-12-11",
+  "keep_vars": true,
+  "triggers": { "crons": ["0 * * * *"] },
   "compatibility_flags": ["nodejs_compat"],
   "backup_bucket": "factory-backups",
   "d1": [
@@ -115,6 +117,8 @@ For app-factory, put the compiled `worker.mjs` and `db/migrations/*.sql` under t
 }
 ```
 
+- Optional `keep_vars` is a boolean. Optional `triggers` accepts only `crons`, a nonempty list of distinct five-field UTC schedules. Use numeric fields with single spaces, wildcards, comma lists, ascending ranges and positive steps. Weekdays run from 1 (Sunday) to 7 (Saturday).
+- Both `database_id` keys are required. Use JSON `null` until a stage is provisioned. Release refuses that stage before migration or deployment if any binding lacks its ID. A provisioned stage can still release.
 - `compatibility_date`, `compatibility_flags`, and `smoke` are independently optional. Smoke uses one unauthenticated HTTPS GET after deployment, with a 30-second timeout and no redirect following. Use a public DNS name and a simple path without credentials, query or fragment. A mismatched status fails the release.
 - Supply `d1` and `backup_bucket` together. Use distinct bindings and database names. Each artifact-relative directory must contain at least one flat SQL file, for example `0001_users.sql`. Use letters, digits, underscores, hyphens and dots in filenames, starting with a letter, digit or underscore. Keep the manifest within 4096 bytes.
 - Provision the D1 databases and R2 bucket first. Restrict Cloudflare credentials to the intended resources. The migration step needs D1 list, Time Travel info, export and apply access plus R2 object write access. Map `BACKUP_ENCRYPTION_KEY` as a named release secret. Generate it from 32 random bytes encoded in standard padded base64. Retain the key securely for the lifetime of the backups, including after rotation.

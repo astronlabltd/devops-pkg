@@ -126,6 +126,8 @@ test('release enforces D1 opt-in, pinned commands, secret scopes and smoke order
     ['BACKUP_ENCRYPTION_KEY:\n        required: false', 'BACKUP_ENCRYPTION_KEY:\n        required: true'],
     ['${{ inputs.allow-destructive }}', 'true'],
     ["if: steps.verify.outputs.backup_bucket != ''", 'if: false'],
+    ['- id: verify', '- id: verify\n        continue-on-error: true'],
+    ['- id: verify', '- id: verify\n        if: false'],
     ['- name: Migrate D1', '- name: Migrate D1\n        continue-on-error: true'],
     ['hub/scripts/release-d1.mjs', 'caller/scripts/release-d1.mjs'],
     ['.bin:$PATH', '.bin:./bin:$PATH'],
