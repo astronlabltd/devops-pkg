@@ -2,4 +2,5 @@ jobs:
   release:
     runs-on: self-hosted
     steps:
-      - run: ./ci.sh
+      - shell: bash
+        run: ./ci.sh

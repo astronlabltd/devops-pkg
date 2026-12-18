@@ -5,6 +5,11 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { lintFile } from '../scripts/hub-lint.mjs';
 
 const expectations = {
+  tojson: 'access secrets', 'shell-leak': 'caller path', 'job-permissions': 'job-level',
+  'missing-permissions': 'top-level permissions', defaults: 'context: defaults',
+  'release-token': 'id-token disabled', 'bad-hub-ref': '40-character SHA', env: 'unsafe release env',
+  'no-shell': 'explicit shell', 'other-shell': 'explicit shell', 'wrong-prefix': '--prefix',
+  'old-install': 'require npm ci', 'no-checkout': 'pinned hub checkout',
   'id-token': 'only contents', secrets: 'access secrets', bracket: 'access secrets',
   runner: 'requires ubuntu', checkout: 'no checkout', caller: 'caller path',
   node: 'caller path', 'npm-install': '--ignore-scripts', 'npm-ci': '--ignore-scripts',
@@ -25,9 +30,66 @@ for (const dir of readdirSync('tests/fixtures/lint')) {
   }
 }
 
-test('live workflows pass and embedded schema cannot silently diverge', () => {
+const release = readFileSync('.github/workflows/release.yml', 'utf8');
+const build = readFileSync('.github/workflows/build.yml', 'utf8');
+
+test('live workflows pass without OIDC permissions', () => {
   const lint = spawnSync(process.execPath, ['scripts/hub-lint.mjs']);
   assert.equal(lint.status, 0, lint.stderr.toString());
-  const release = readFileSync('.github/workflows/release.yml', 'utf8');
-  assert.match(lintFile('release.yml', release.replace('0,50', '0,51')).join(), /schema drift/);
+  for (const permission of ['write-all', '\n  id-token: write']) {
+    const changed = release.replace('permissions:\n  contents: read', 'permissions: ' + permission);
+    assert.match(lintFile('release.yml', changed).join(), /id-token disabled/);
+  }
+  for (const file of ['.github/workflows/release.yml', '.github/workflows/self-test.yml', 'templates/release.yml'])
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /id-token/i);
+});
+
+test('build requires exactly contents read and rejects the entire secrets context', () => {
+  for (const replacement of ['contents: write', 'issues: read', 'contents: read\n  packages: read'])
+    assert.match(lintFile('build.yml', build.replace('contents: read', replacement)).join(), /only contents/);
+  for (const expression of ['SECRETS', 'toJson(Secrets)', "contains(secrets, 'KEY')"])
+    assert.match(lintFile('build.yml', build.replace('inputs.runner', expression)).join(), /access secrets/);
+});
+
+test('release rejects unsafe env at workflow, job and step scope', () => {
+  for (const key of ['BASH_ENV', 'ENV', 'NODE_OPTIONS', 'LD_PRELOAD', 'DYLD_LIBRARY_PATH', 'PYTHON', 'pythonpath']) {
+    for (const [anchor, indent] of [['  HUB_REF:', 2], ['    runs-on:', 6], ['          HOST:', 10]]) {
+      const env = (indent === 6 ? '    env:\n' : '') + ' '.repeat(indent) + "'" + key + "': bad\n";
+      const errors = lintFile('release.yml', release.replace(anchor, env + anchor));
+      assert.match(errors.join(), /unsafe release env/, key + ' at ' + indent);
+    }
+  }
+});
+
+test('release checks each run independently and rejects ambiguous YAML', () => {
+  const leak = readFileSync('tests/fixtures/lint/shell-leak/release.yml', 'utf8');
+  const errors = lintFile('release.yml', leak);
+  assert.match(errors.join(), /step 1: .*explicit shell/);
+  assert.match(errors.join(), /step 2: .*explicit shell/);
+  assert.match(errors.join(), /caller path/);
+  const valid = leak.replace('python3 -I {0}', 'bash').replace('bash scripts/deploy.sh', 'exit 1\n        shell: bash');
+  assert.deepEqual(lintFile('release.yml', valid), []);
+  for (const change of [
+    'shell: bash\n        shell: sh', 'shell: &other bash', 'shell: *other',
+    'shell: bash\n        env: { BASH_ENV: bad }', 'shell: bash\n        env: ${{ inputs.env }}',
+    'shell: bash\n       run: exit 1', 'shell: bash\n        Run: exit 1'
+  ]) assert.ok(lintFile('release.yml', valid.replace('shell: bash', change)).length, change);
+});
+
+test('release checkout and installation are bound to the hub pin', () => {
+  for (const [from, to] of [
+    ['repository: astronlabltd/devops-pkg', 'repository: ${{ github.repository }}'],
+    ['ref: ${{ env.HUB_REF }}', 'ref: main'],
+    ['path: hub', 'path: other'],
+    ['persist-credentials: false', 'persist-credentials: true'],
+    ['    runs-on:', '    env:\n      HUB_REF: ' + 'a'.repeat(40) + '\n    runs-on:'],
+    ['  HUB_REF:', '  OTHER_REF:'],
+    ['      - uses: actions/checkout', '      - if: false\n        uses: actions/checkout'],
+    ['npm ci --ignore-scripts', 'npm ci'],
+    ['npm ci --ignore-scripts --prefix "$GITHUB_WORKSPACE/hub/deploy/wrangler"', 'exit 1'],
+    ['hub/deploy/wrangler/node_modules', 'caller/node_modules']
+  ]) {
+    const errors = lintFile('release.yml', release.replace(from, to));
+    assert.match(errors.join(), /HUB_REF|require npm ci|hub config/, to);
+  }
 });

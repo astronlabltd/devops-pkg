@@ -2,4 +2,5 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     steps:
-      - run: node ./dist/run.js
+      - shell: bash
+        run: node ./dist/run.js

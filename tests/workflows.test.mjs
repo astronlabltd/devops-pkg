@@ -1,18 +1,19 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, copyFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { fields } from '../scripts/hub-lint.mjs';
+import { parseWorkflow } from '../scripts/workflow-yaml.mjs';
 
-const workflow = name => fields(readFileSync('.github/workflows/' + name + '.yml', 'utf8'));
+const workflow = name => parseWorkflow(readFileSync('.github/workflows/' + name + '.yml', 'utf8')).root;
 const build = workflow('build'), release = workflow('release');
 const step = (doc, label) => {
-  const index = doc.findIndex(f => ['name', 'id'].includes(f.key) && f.value === label);
-  assert.ok(index >= 0, label);
-  return doc.slice(index).find(f => f.key === 'run').value;
+  const steps = Object.values(doc.jobs).flatMap(job => job.steps);
+  const match = steps.find(item => item.name === label || item.id === label);
+  assert.ok(match?.run, label);
+  return match.run;
 };
-const schema = release.find(field => field.key === 'DEPLOY_SCHEMA').value;
 
 function sandbox(t) {
   const root = mkdtempSync(join(process.cwd(), '.workflow-test-'));
@@ -22,13 +23,16 @@ function sandbox(t) {
   const incoming = join(temp, 'incoming');
   const delivery = join(temp, 'delivery');
   mkdirSync(incoming, { recursive: true });
+  for (const dir of ['deploy', 'schemas']) mkdirSync(join(root, 'hub', dir), { recursive: true });
+  for (const file of ['deploy/verify.mjs', 'schemas/deploy.schema.json'])
+    copyFileSync(file, join(root, 'hub', file));
   mkdirSync(join(root, 'dist'));
   mkdirSync(join(root, '.devops'));
   function execute(script, env = {}, bash = false) {
     writeFileSync(output, '');
-    const result = spawnSync(bash ? 'bash' : 'python3', bash ? ['-eo', 'pipefail', '-c', script] : ['-I', '-B', '-c', script], {
+    const result = spawnSync(bash ? '/bin/bash' : 'python3', bash ? ['-eo', 'pipefail', '-c', script] : ['-I', '-B', '-c', script], {
       cwd: root, encoding: 'utf8',
-      env: { PATH: process.env.PATH, RUNNER_TEMP: temp, GITHUB_OUTPUT: output, ...env }
+      env: { PATH: process.env.PATH, GITHUB_WORKSPACE: root, RUNNER_TEMP: temp, GITHUB_OUTPUT: output, ...env }
     });
     if (result.error) throw result.error;
     return { ...result, output: readFileSync(output, 'utf8') };
@@ -45,7 +49,7 @@ function sandbox(t) {
   }
   function verify(digest) {
     rmSync(delivery, { recursive: true, force: true });
-    return execute(step(release, 'verify'), { EXPECTED: digest, DEPLOY_SCHEMA: schema, STAGE: 'staging' });
+    return execute(step(release, 'verify'), { EXPECTED: digest, STAGE: 'staging' }, true);
   }
   return { root, delivery, incoming, execute, pack, verify };
 }
@@ -77,6 +81,37 @@ test('deterministic tar, digest and checksum verification with verify-only defau
   assert.match(verify(changed).stderr, /digest mismatch/);
 });
 
+test('PAX paths and empty payloads round-trip without extraction by name', t => {
+  const { root, delivery, pack, verify } = sandbox(t);
+  writeFileSync(join(root, 'dist', 'é'.repeat(60)), 'extra');
+  writeFileSync(join(root, 'dist', 'worker.mjs'), '');
+  const result = verify(pack('{"target":"cloudflare-worker","name":"worker"}'));
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(statSync(join(delivery, 'worker.mjs')).size, 0);
+});
+
+test('matching digests cannot hide truncation, damaged headers or malformed PAX lengths', t => {
+  const { root, pack, incoming, verify } = sandbox(t);
+  writeFileSync(join(root, 'dist', 'a'.repeat(120)), 'long name');
+  pack();
+  const file = join(incoming, 'build.tar');
+  const original = readFileSync(file);
+  const pax = original.indexOf(' path=');
+  assert.ok(pax > 0);
+  const badHeader = Buffer.from(original);
+  badHeader[0] ^= 1;
+  const badLength = Buffer.from(original);
+  badLength[pax - 1] = 'x'.charCodeAt(0);
+  for (const damaged of [original.subarray(0, 513), badHeader, badLength]) {
+    writeFileSync(file, damaged);
+    const digest = createHash('sha256').update(damaged).digest('hex');
+    writeFileSync(file + '.sha256', digest + '  build.tar\n');
+    const result = verify(digest);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Unsafe or duplicate/);
+  }
+});
+
 test('schema admits prebuilt targets and isolates payloads from caller configuration', t => {
   const { root, delivery, pack, verify } = sandbox(t);
   for (const name of ['wrangler.toml', 'package.json', '.npmrc', 'worker.mjs', 'app.aab'])
@@ -99,6 +134,7 @@ test('schema refuses malformed, duplicate, unknown and irrelevant fields and mis
   for (const config of [
     'null', '[]', '{', '{}', '{"target":"bad"}', '{"target":"none","target":"none"}',
     '{"target":"none","command":"true"}', '{"target":"android-aab","name":"x"}',
+    '{"target":"none","t\\u0061rget":"none"}',
     '{"target":"cloudflare-worker"}', '{"target":"cloudflare-worker","name":"../escape"}',
     '{"target":"cloudflare-worker","name":"x","build":{"command":"false"}}'
   ]) {
@@ -171,10 +207,72 @@ test('failed signing keeps decoded data private and always-cleanup propagates er
   assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.equal(readFileSync(file, 'utf8'), canary);
   const label = 'Remove signing material';
-  assert.equal(release[release.findIndex(f => f.value === label) + 1].value, 'always()');
+  assert.equal(release.jobs.release.steps.find(item => item.name === label).if,
+    "always() && runner.environment == 'github-hosted'");
   const clean = () => execute(step(release, label), {}, true);
   assert.equal(clean().status, 0);
   assert.ok(!readdirSync(delivery).includes('keystore'));
   mkdirSync(file);
   assert.notEqual(clean().status, 0);
+});
+
+test('optional approval gate preserves event restrictions and serializes each deployment stage', () => {
+  const input = release.on.workflow_call.inputs['deploy-environment'];
+  assert.deepEqual({ ...input }, { type: 'string', required: 'false', default: '' });
+  assert.deepEqual(Object.keys(release.jobs), ['release', 'release-approved']);
+  const direct = release.jobs.release, gated = release.jobs['release-approved'];
+  assert.equal(direct.environment, undefined);
+  assert.equal(gated.environment, '${{ inputs.deploy-environment }}');
+  assert.equal(direct.steps, gated.steps);
+  const guard = "(github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && " +
+    "(github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || " +
+    "startsWith(github.ref, 'refs/tags/'))))";
+  for (const [job, comparison] of [[direct, '=='], [gated, '!=']])
+    assert.equal(job.if.replace(/\s+/g, ' '), "inputs.deploy-environment " + comparison + " '' && " + guard);
+  assert.deepEqual({ ...release.concurrency }, {
+    group: 'release-${{ github.repository }}-${{ inputs.environment }}',
+    'cancel-in-progress': 'false'
+  });
+});
+
+test('first release step requires the hosted runner context even on a matching label', t => {
+  const { execute } = sandbox(t);
+  for (const job of Object.values(release.jobs)) {
+    const first = job.steps[0];
+    assert.equal(first.if, undefined);
+    assert.equal(first['continue-on-error'], undefined);
+    assert.equal(first.env.HOST, '${{ runner.environment }}');
+    assert.equal(execute(first.run, { HOST: 'github-hosted' }, true).status, 0);
+    for (const HOST of ['self-hosted', '', 'unknown'])
+      assert.notEqual(execute(first.run, { HOST }, true).status, 0);
+  }
+});
+
+test('Worker install and deploy use only the locked hub tool directory', t => {
+  const { root, delivery, pack, verify, execute } = sandbox(t);
+  const manifest = JSON.parse(readFileSync('deploy/wrangler/package.json'));
+  const lock = JSON.parse(readFileSync('deploy/wrangler/package-lock.json'));
+  assert.deepEqual(manifest.dependencies, { wrangler: '4.128.0' });
+  assert.deepEqual(lock.packages[''].dependencies, manifest.dependencies);
+  assert.equal(lock.packages['node_modules/wrangler'].version, '4.128.0');
+  for (const [name, entry] of Object.entries(lock.packages)) {
+    if (name) assert.match(entry.integrity, /^sha512-/);
+  }
+  assert.match(release.env.HUB_REF, /^[a-f0-9]{40}$/);
+  writeFileSync(join(root, 'dist/worker.mjs'), 'export default {};');
+  assert.equal(verify(pack('{"target":"cloudflare-worker","name":"test"}')).status, 0);
+  const prefix = join(root, 'hub/deploy/wrangler');
+  const bin = join(prefix, 'node_modules/.bin');
+  mkdirSync(bin, { recursive: true });
+  const stub = '#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" > "$GITHUB_OUTPUT"\n';
+  for (const command of ['npm', 'wrangler']) writeFileSync(join(bin, command), stub, { mode: 0o755 });
+  const installed = execute(step(release, 'Install hub Wrangler'), { PATH: bin }, true);
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.deepEqual(installed.output.trim().split('\n'), [root, 'ci', '--ignore-scripts', '--prefix', prefix]);
+  const deployed = execute(step(release, 'Deploy prebuilt Worker'), {
+    STAGE: 'production', CLOUDFLARE_API_TOKEN: 'fake', CLOUDFLARE_ACCOUNT_ID: 'fake'
+  }, true);
+  assert.equal(deployed.status, 0, deployed.stderr);
+  assert.deepEqual(deployed.output.trim().split('\n'),
+    [delivery, 'deploy', '--no-bundle', '--config', 'wrangler.json', '--env', 'production']);
 });

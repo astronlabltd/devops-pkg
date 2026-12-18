@@ -45,13 +45,25 @@ jobs:
         startsWith(github.ref, 'refs/tags/')))
     permissions:
       contents: read
-      id-token: write
     uses: astronlabltd/devops-pkg/.github/workflows/release.yml@HUB_SHA # v1
     with:
       artifact-name: ${{ needs.build.outputs.artifact-name }}
       digest: ${{ needs.build.outputs.digest }}
       environment: staging
 ```
+
+### Production approval
+
+The required `environment` input selects the deployment stage (`staging` or `production`). To require approval, create a GitHub environment in the caller repository, add required reviewers and pass its exact name as `deploy-environment`. For example, set both inputs in the release job's `with` mapping.
+
+```yaml
+      environment: production
+      deploy-environment: production
+```
+
+GitHub environment reviewers require a public repository or a paid plan that supports required reviewers for private repositories. Check that the named environment has protection rules before relying on the gate. A new environment can have no rules. Omitting `deploy-environment` or setting it to `''` runs the job without a GitHub environment, even for production. Protect the caller workflow against changes that would bypass the gate.
+
+Release runs share a concurrency group per caller repository and deployment stage. A new run leaves an active release running and can replace an older pending run.
 
 ## Artifact contract
 
@@ -67,17 +79,23 @@ Release accepts `staging` or `production`. The [schema](schemas/deploy.schema.js
 | `{"target":"cloudflare-worker","name":"example"}` | `worker.mjs` | Deploy a self-contained ES module as `example-staging` or `example-production` |
 | `{"target":"android-aab"}` | `app.aab` | Sign an unsigned bundle and upload `signed.aab` as `signed-<artifact-name>` |
 
-Worker names use up to 51 lowercase letters, digits or hyphens and start with a letter or digit. Supply `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The hub generates the Wrangler config with compatibility date `2025-01-01`. It installs Wrangler 4.128.0 with `--ignore-scripts` and runs `wrangler deploy --no-bundle` with the selected `--env`. Caller npm files, build hooks and Wrangler configuration never enter this directory.
+Worker names use up to 51 lowercase letters, digits or hyphens and start with a letter or digit. Supply `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The hub generates the Wrangler config with compatibility date `2025-01-01`. It installs Wrangler 4.128.0 and its locked dependencies with `npm ci --ignore-scripts --prefix "$GITHUB_WORKSPACE/hub/deploy/wrangler"` and runs `wrangler deploy --no-bundle` with the selected `--env`. Caller npm files, build hooks and Wrangler configuration never enter this directory.
 
 For Android supply `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Use a base64-encoded JKS or PKCS12 keystore that fits in a GitHub secret. The JDK JarSigner API signs with a fixed signature filename. Release reads entries back to verify them against the signing certificate, then runs `jarsigner -verify`. No Play Store publishing occurs.
 
 ## Security model
 
-- Callers control their workflows, artifact contents and credentials. Protect changes to CI, the default branch, release tags and dispatch access. A matching digest proves that the tar matches the build output. It cannot establish that the code is trustworthy. Review build code and use narrowly scoped credentials.
+- Build output is fully caller-controlled, including the manifest, tar, checksum and reported digest. The digest check only detects changes in transit between upload and download. Protect changes to CI, the default branch, release tags and dispatch access. Review build code and use narrowly scoped credentials.
 - Build declares only read access to contents and accepts no secrets. Never give build runners ambient credentials or place secrets in source, CI output or generated files. The hub cannot redact arbitrary files produced by caller code.
-- Release repeats the event guard and runs on GitHub-hosted Ubuntu 24.04. It skips PRs and ordinary branch pushes. Dispatch is allowed on the selected ref. The environment input selects the deployment suffix. Configure caller controls separately if approval is needed.
-- Release checks both the digest and checksum file before reading the tar. It rejects links, traversal and duplicate paths and copies only the selected payload to a fixed destination. It performs no checkout. The workflow embeds the hub schema to keep all release logic at the pinned revision. Update both schema copies together. Lint checks equality.
-- Pass secrets explicitly in the calling release job. Target credentials are scoped to one step. Credential-bearing tool output is suppressed. The keystore is created under `RUNNER_TEMP` with mode 0600 and removed by a failing-on-error `always()` step before upload. No credential cache, summary or secret outputs are used. The hub stores no values. Release's `id-token: write` is reserved for AgentSecret and unused in v1.
+- Release repeats the event guard and requests Ubuntu 24.04. Its first step fails unless the runner reports `github-hosted`. It skips PRs and ordinary branch pushes. Dispatch is allowed on the selected ref.
+- Release checks both the digest and checksum file before reading the tar. It rejects links, traversal and duplicate paths and copies only the selected payload to a fixed destination. The only checkout is the pinned hub, with credential persistence disabled. The verifier reads the schema from that checkout. Release never checks out the caller.
+- Pass secrets explicitly in the calling release job. Target credentials are scoped to one step. Credential-bearing tool output is suppressed. The keystore is created under `RUNNER_TEMP` with mode 0600 and removed by a failing-on-error `always()` step before upload. No credential cache, summary or secret outputs are used. The hub stores no values. Release lint rejects `id-token`. When AgentSecret R-9 lands, review the OIDC trust policy and update lint before re-enabling `id-token: write` in the reusable workflow and the calling jobs that need it, including the template and self-test.
+
+### Updating the hub pin
+
+Reusable workflows run in the caller's repository context. The hub uses a separate `HUB_REF` in [release.yml](.github/workflows/release.yml) so the checkout of `astronlabltd/devops-pkg` always supplies the reviewed verifier, schema, signer and [Wrangler lockfile](deploy/wrangler/package-lock.json). Every caller needs read access to that hub commit through the checkout token, including for verify-only releases. A caller-scoped token may lack access to a separate private hub.
+
+For a hub release, commit the reviewed tools, schema and dependency files first. Set `HUB_REF` to that commit's full lowercase SHA in the workflow commit. Check that `git diff "$HUB_REF" HEAD -- deploy schemas` is empty with the workflow pin assigned to the shell variable. Lint checks the pin format, repository, checkout options and install command offline. Pin callers to the workflow commit. Keep both commits reachable when publishing the hub.
 
 ## Provision caller secrets
 
@@ -98,6 +116,6 @@ This command updates the named repository secrets immediately, one at a time. It
 
 ## Local checks and roadmap
 
-Run `node --test` and `node scripts/hub-lint.mjs` (or `npm test` and `npm run lint`). Tests run the inline Python and Bash steps locally and fake external secret tools. No npm install or network is required. The policy checker supports the block YAML conventions used here and checks the approved release commands. Use `actionlint` for general workflow syntax when available. The self-test calls local workflows with the fixture on pushes and PRs. The release guard still applies.
+Run `node --test` and `node scripts/hub-lint.mjs` (or `npm test` and `npm run lint`). Tests exercise the Python build steps, Bash release steps and Node verifier locally with stand-ins for external tools. No npm install or network is required. The policy checker accepts a strict two-space block YAML subset, including the shared release steps anchor. It checks each release script against the approved Bash commands. Use `actionlint` for general workflow syntax when available. The self-test calls local workflows with the fixture on pushes and PRs. The release guard still applies.
 
 Next steps include AgentSecret R-9 workload status checks with `agentsecret request --workload --status-only`, R-11 static delivery, R-10 minted tokens and a separate D1 migration path. v1 never runs D1 migrations.

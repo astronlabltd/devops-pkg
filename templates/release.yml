@@ -15,7 +15,6 @@ jobs:
         startsWith(github.ref, 'refs/tags/')))
     permissions:
       contents: read
-      id-token: write
     uses: astronlabltd/devops-pkg/.github/workflows/release.yml@HUB_SHA # v1
     with:
       artifact-name: ${{ needs.build.outputs.artifact-name }}

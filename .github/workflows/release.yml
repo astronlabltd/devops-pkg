@@ -11,6 +11,10 @@ on:
       environment:
         type: string
         required: true
+      deploy-environment:
+        type: string
+        required: false
+        default: ''
     secrets:
       CLOUDFLARE_API_TOKEN:
         required: false
@@ -27,17 +31,30 @@ on:
 
 permissions:
   contents: read
-  id-token: write
+
+env:
+  HUB_REF: '74e85614d4f20f274c43a345462d93c8eb387429'
+
+concurrency:
+  group: release-${{ github.repository }}-${{ inputs.environment }}
+  cancel-in-progress: false
 
 jobs:
   release:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' &&
-       (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
-        startsWith(github.ref, 'refs/tags/')))
+      inputs.deploy-environment == '' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' &&
+        (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
+         startsWith(github.ref, 'refs/tags/'))))
     runs-on: ubuntu-24.04
-    steps:
+    steps: &release_steps
+      - name: Require a GitHub-hosted runner
+        shell: bash
+        env:
+          HOST: ${{ runner.environment }}
+        run: |
+          [[ "$HOST" == github-hosted ]] || exit 1
       - name: Check inputs
         env:
           ARTIFACT: ${{ inputs.artifact-name }}
@@ -50,117 +67,25 @@ jobs:
         with:
           name: ${{ inputs.artifact-name }}
           path: ${{ runner.temp }}/incoming
-      # Embed the hub schema so release needs no checkout. Lint enforces equality.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: astronlabltd/devops-pkg
+          ref: ${{ env.HUB_REF }}
+          path: hub
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
       - id: verify
-        shell: python3 -I {0}
+        shell: bash
         env:
           EXPECTED: ${{ inputs.digest }}
           STAGE: ${{ inputs.environment }}
-          DEPLOY_SCHEMA: >-
-            {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
-              "oneOf": [
-                {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": ["target"],
-                  "properties": { "target": { "const": "none" } }
-                },
-                {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": ["target"],
-                  "properties": { "target": { "const": "android-aab" } }
-                },
-                {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": ["target", "name"],
-                  "properties": {
-                    "target": { "const": "cloudflare-worker" },
-                    "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,50}$" }
-                  }
-                }
-              ]
-            }
-        run: |
-          import hashlib, json, os, re, shutil, tarfile
-          from pathlib import Path
-
-          temp = Path(os.environ['RUNNER_TEMP'])
-          archive = temp / 'incoming/build.tar'
-          with archive.open('rb') as source:
-              digest = hashlib.file_digest(source, 'sha256').hexdigest()
-          if digest != os.environ['EXPECTED'] or (
-              archive.with_suffix('.tar.sha256').read_bytes() != (digest + '  build.tar\n').encode()
-          ):
-              raise SystemExit('Build digest mismatch')
-
-          def unique(pairs):
-              if len(dict(pairs)) != len(pairs):
-                  raise ValueError('Duplicate key')
-              return dict(pairs)
-
-          # The schema uses closed object variants with required string fields.
-          def matches(rule, obj):
-              if not isinstance(obj, dict) or set(obj) != set(rule['required']):
-                  return False
-              for key, field in rule['properties'].items():
-                  value = obj[key]
-                  if not isinstance(value, str):
-                      return False
-                  if 'const' in field and value != field['const']:
-                      return False
-                  if 'pattern' in field and not re.fullmatch(field['pattern'], value):
-                      return False
-              return True
-
-          stage = os.environ['STAGE']
-          work = temp / 'delivery'
-          work.mkdir(mode=0o700)
-          with tarfile.open(archive, 'r:') as tar:
-              members = {}
-              for entry in tar:
-                  name = entry.name
-                  if (not entry.isfile() or name in members or '\\' in name
-                      or any(p in ('', '.', '..') for p in name.split('/'))):
-                      raise SystemExit('Unsafe or duplicate tar entry')
-                  members[name] = entry
-              manifest = members.get('.devops/deploy.json')
-              if not manifest or manifest.size > 4096:
-                  raise SystemExit('Missing or oversized deploy manifest')
-              try:
-                  config = json.loads(tar.extractfile(manifest).read(), object_pairs_hook=unique)
-              except ValueError:
-                  raise SystemExit('Invalid deploy JSON')
-              schema = json.loads(os.environ['DEPLOY_SCHEMA'])
-              if sum(matches(rule, config) for rule in schema['oneOf']) != 1:
-                  raise SystemExit('Invalid deploy configuration')
-              target = config['target']
-              payload = {'cloudflare-worker': 'worker.mjs', 'android-aab': 'app.aab'}.get(target)
-              if payload:
-                  if payload not in members:
-                      raise SystemExit('Missing ' + payload)
-                  with (work / payload).open('xb') as dest:
-                      shutil.copyfileobj(tar.extractfile(members[payload]), dest)
-              if target == 'cloudflare-worker':
-                  settings = {
-                      'main': 'worker.mjs', 'compatibility_date': '2025-01-01',
-                      'env': {stage: {'name': config['name'] + '-' + stage}}
-                  }
-                  (work / 'wrangler.json').write_text(json.dumps(settings))
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              print('target=' + target, file=output)
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        if: steps.verify.outputs.target == 'cloudflare-worker'
-        with:
-          node-version: '22'
+        run: node "$GITHUB_WORKSPACE/hub/deploy/verify.mjs"
       - name: Install hub Wrangler
         if: steps.verify.outputs.target == 'cloudflare-worker'
         shell: bash
-        run: |
-          cd "$RUNNER_TEMP/delivery"
-          npm install --ignore-scripts --no-audit --no-fund --no-save wrangler@4.128.0
+        run: npm ci --ignore-scripts --prefix "$GITHUB_WORKSPACE/hub/deploy/wrangler"
       - name: Deploy prebuilt Worker
         if: steps.verify.outputs.target == 'cloudflare-worker'
         shell: bash
@@ -174,7 +99,7 @@ jobs:
           cd "$RUNNER_TEMP/delivery"
           ln -s /dev/null tool.log
           export HOME="$PWD" WRANGLER_SEND_METRICS=false WRANGLER_LOG_PATH="$PWD/tool.log"
-          node_modules/.bin/wrangler deploy --no-bundle --config wrangler.json --env "$STAGE" >/dev/null 2>&1 || {
+          "$GITHUB_WORKSPACE/hub/deploy/wrangler/node_modules/.bin/wrangler" deploy --no-bundle --config wrangler.json --env "$STAGE" >/dev/null 2>&1 || {
             printf 'Worker deployment failed\n' >&2
             exit 1
           }
@@ -193,52 +118,13 @@ jobs:
           : "${ANDROID_KEY_PASSWORD:?Missing ANDROID_KEY_PASSWORD}"
           cd "$RUNNER_TEMP/delivery"
           umask 077
-          python3 -I -c 'import os,base64; os.write(1,base64.b64decode(os.environ["ANDROID_KEYSTORE_B64"]))' > keystore 2>/dev/null || exit 1
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > keystore 2>/dev/null || exit 1
           unset ANDROID_KEYSTORE_B64
-          # Use the JDK JarSigner API to keep even the key alias out of argv and signature filenames.
-          cat > Sign.java <<'JAVA'
-          import java.io.*;
-          import java.nio.file.*;
-          import java.security.*;
-          import java.util.*;
-          import java.util.jar.*;
-          import java.util.zip.ZipFile;
-          import jdk.security.jarsigner.JarSigner;
-
-          class Sign {
-              public static void main(String[] args) throws Exception {
-                  var store = KeyStore.getInstance(new File("keystore"),
-                      System.getenv("ANDROID_KEYSTORE_PASSWORD").toCharArray());
-                  var key = (KeyStore.PrivateKeyEntry) store.getEntry(System.getenv("ANDROID_KEY_ALIAS"),
-                      new KeyStore.PasswordProtection(System.getenv("ANDROID_KEY_PASSWORD").toCharArray()));
-                  var signer = new JarSigner.Builder(key).signerName("HUB").build();
-                  try (var zip = new ZipFile("app.aab");
-                       var output = Files.newOutputStream(Path.of("signed.aab"))) {
-                      if (zip.stream().anyMatch(e -> e.getName().toUpperCase(Locale.ROOT)
-                              .matches("META-INF/([^/]+[.](SF|RSA|DSA|EC)|SIG-[^/]+)")))
-                          throw new SecurityException();
-                      signer.sign(zip, output);
-                  }
-                  try (var jar = new JarFile("signed.aab", true)) {
-                      if (jar.getEntry("BundleConfig.pb") == null) throw new SecurityException();
-                      for (var entry : Collections.list(jar.entries())) {
-                          if (entry.isDirectory() || entry.getName().matches("META-INF/(MANIFEST.MF|HUB[.](SF|RSA|DSA|EC))"))
-                              continue;
-                          try (var stream = jar.getInputStream(entry)) {
-                              stream.transferTo(OutputStream.nullOutputStream());
-                          }
-                          if (entry.getCertificates() == null || !key.getCertificate().equals(entry.getCertificates()[0]))
-                              throw new SecurityException();
-                      }
-                  }
-              }
-          }
-          JAVA
-          java Sign.java >/dev/null 2>&1 || { printf 'AAB signing or verification failed\n' >&2; exit 1; }
+          java "$GITHUB_WORKSPACE/hub/deploy/Sign.java" >/dev/null 2>&1 || { printf 'AAB signing or verification failed\n' >&2; exit 1; }
           unset ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD
           jarsigner -verify signed.aab >/dev/null 2>&1
       - name: Remove signing material
-        if: always()
+        if: always() && runner.environment == 'github-hosted'
         shell: bash
         run: rm -f -- "$RUNNER_TEMP/delivery/keystore"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -248,6 +134,17 @@ jobs:
           path: ${{ runner.temp }}/delivery/signed.aab
           if-no-files-found: error
       - name: Remove isolated tool directory
-        if: always()
+        if: always() && runner.environment == 'github-hosted'
         shell: bash
         run: rm -rf -- "$RUNNER_TEMP/delivery"
+
+  release-approved:
+    if: >-
+      inputs.deploy-environment != '' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' &&
+        (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
+         startsWith(github.ref, 'refs/tags/'))))
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.deploy-environment }}
+    steps: *release_steps
