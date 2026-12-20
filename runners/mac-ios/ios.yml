@@ -1,0 +1,51 @@
+# Copy to <app repo>/.github/workflows/ios.yml
+name: ios
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  route:
+    runs-on: [self-hosted, app-factory]   # any small runner with curl and jq
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        env:
+          TOKEN: ${{ secrets.RUNNER_READ_TOKEN }}
+          ORG: ${{ github.repository_owner }}
+        run: |
+          # Any API failure falls back to the hosted runner.
+          free=$(curl -fsS -H "Authorization: Bearer $TOKEN" \
+              "https://api.github.com/orgs/$ORG/actions/runners?per_page=100" |
+            jq '[.runners[] | select(.status=="online" and .busy==false)
+                 | select(any(.labels[]; .name=="ios-mac"))] | length') || free=0
+          if [ "${free:-0}" -gt 0 ]; then
+            echo 'runner=["self-hosted","ios-mac"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'runner="macos-15"' >> "$GITHUB_OUTPUT"
+          fi
+  build:
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Flutter repos only; pin the same version as the runner's ~/flutter.
+      # - uses: subosito/flutter-action@v2
+      #   if: runner.environment == 'github-hosted'
+      #   with: { flutter-version: <version> }
+      - name: Build and upload
+        env:
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          # The fastlane `beta` lane must call setup_ci (temporary keychain).
+          bundle install
+          bundle exec fastlane ios beta derived_data_path:"$RUNNER_TEMP/DerivedData"
