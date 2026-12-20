@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { lintFile } from '../scripts/hub-lint.mjs';
+import { parseWorkflow } from '../scripts/workflow-yaml.mjs';
 
 const expectations = {
   tojson: 'access secrets', 'shell-leak': 'caller path', 'job-permissions': 'job-level',
@@ -22,7 +23,8 @@ const expectations = {
   node: 'caller path', 'npm-install': '--ignore-scripts', 'npm-ci': '--ignore-scripts',
   pnpm: '--ignore-scripts', lifecycle: 'caller path', config: 'hub config',
   wrangler: '--no-bundle', unpinned: 'pin action', comment: 'version comment',
-  unknown: 'allowlisted', local: 'no checkout'
+  unknown: 'allowlisted', local: 'no checkout',
+  'agentsecret-secrets': 'may not access secrets', 'agentsecret-shape': 'reviewed OIDC job'
 };
 for (const dir of readdirSync('tests/fixtures/lint')) {
   for (const name of readdirSync('tests/fixtures/lint/' + dir)) {
@@ -49,6 +51,31 @@ test('live workflows pass without OIDC permissions', () => {
   }
   for (const file of ['.github/workflows/release.yml', '.github/workflows/self-test.yml', 'templates/release.yml'])
     assert.doesNotMatch(readFileSync(file, 'utf8'), /id-token/i);
+});
+
+test('only the reviewed AgentSecret job may request OIDC, pinned to the release HUB_REF', () => {
+  const agentsecret = readFileSync('.github/workflows/agentsecret.yml', 'utf8');
+  assert.deepEqual(lintFile('agentsecret.yml', agentsecret), []);
+  assert.equal(parseWorkflow(agentsecret).root.env.HUB_REF, parseWorkflow(release).root.env.HUB_REF);
+  for (const [from, to] of [
+    ['id-token: write', 'id-token: write\n      packages: read'],
+    ['permissions:\n  contents: read', 'permissions:\n  contents: read\n  id-token: write'],
+    ['node "$GITHUB_WORKSPACE/hub/deploy/agentsecret.mjs"', 'node "$GITHUB_WORKSPACE/hub/deploy/agentsecret.mjs"\n          bash scripts/ci.sh'],
+    ['CHECKS: ${{ inputs.checks }}', 'CHECKS: ${{ inputs.checks }}\n          NODE_OPTIONS: --require=x'],
+    ['ref: ${{ env.HUB_REF }}', 'ref: main'],
+    ["github.event_name == 'workflow_dispatch' ||", "github.event_name == 'pull_request' ||"],
+    ['runs-on: ubuntu-24.04', 'runs-on: [self-hosted]'],
+    ["if: always() && runner.environment == 'github-hosted'", 'if: false'],
+    ['        required: true', '        required: true\n    secrets:\n      TOKEN:\n        required: false']
+  ]) {
+    const changed = agentsecret.replace(from, to);
+    assert.notEqual(changed, agentsecret, to);
+    assert.ok(lintFile('agentsecret.yml', changed).length, to);
+  }
+  for (const file of ['release.yml', 'build.yml']) {
+    const text = file === 'release.yml' ? release : build;
+    assert.ok(lintFile(file, text.replace('permissions:\n  contents: read', 'permissions:\n  contents: read\n  id-token: write')).length, file);
+  }
 });
 
 test('build requires exactly contents read and rejects the entire secrets context', () => {

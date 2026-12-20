@@ -160,7 +160,7 @@ Verify the recovered data in a fresh database before switching traffic. Protect 
 - Build declares only read access to contents and accepts no secrets. Never give build runners ambient credentials or place secrets in source, CI output or generated files. The hub cannot redact arbitrary files produced by caller code.
 - Release repeats the event guard and requests Ubuntu 24.04. Its first step fails unless the runner reports `github-hosted`. It skips PRs and ordinary branch pushes. Dispatch is allowed on the selected ref.
 - Release checks both the digest and checksum file before reading the tar. It rejects links, traversal and duplicate paths and copies only the selected payload to a fixed destination. The only checkout is the pinned hub, with credential persistence disabled. The verifier reads the schema from that checkout. Release never checks out the caller.
-- Pass secrets explicitly in the calling release job. Cloudflare credentials are scoped to migration and deploy steps. Only the migration step receives the backup key. Android secrets are scoped to signing. Credential-bearing tool output is suppressed. The keystore is created under `RUNNER_TEMP` with mode 0600 and removed by a failing-on-error `always()` step before upload. No credentials go to caches, summaries or step outputs. Release lint rejects `id-token`. When AgentSecret R-9 lands, review the OIDC trust policy and update lint before re-enabling `id-token: write` in the reusable workflow and the calling jobs that need it, including the template and self-test.
+- Pass secrets explicitly in the calling release job. Cloudflare credentials are scoped to migration and deploy steps. Only the migration step receives the backup key. Android secrets are scoped to signing. Credential-bearing tool output is suppressed. The keystore is created under `RUNNER_TEMP` with mode 0600 and removed by a failing-on-error `always()` step before upload. No credentials go to caches, summaries or step outputs. Build and release lint reject `id-token`. Only the fixed AgentSecret checks job may request it (see below), and that job holds no secrets.
 
 ### Updating the hub pin
 
@@ -169,6 +169,27 @@ Reusable workflows run in the caller's repository context. The hub uses a separa
 For a hub release, commit the reviewed tools, schema and dependency files first. Set `HUB_REF` to that commit's full lowercase SHA in the workflow commit. Pin callers to the workflow commit. Keep both commits reachable. Merge the branch, never squash it. Tag each `HUB_REF` commit as `tools-<sha7>` using the first seven characters of its SHA and publish the tag with the release.
 
 The self-test reads `HUB_REF` from the release workflow and requires `git diff --exit-code "$HUB_REF" HEAD -- deploy schemas scripts/release-d1.mjs` to pass. Local tests run the same check when the pinned commit is available. Lint checks the pin format, repository, checkout options and install command offline.
+
+## AgentSecret status checks
+
+[agentsecret.yml](.github/workflows/agentsecret.yml) runs brokered calls through AgentSecret (`asec`) without putting a secret on the runner. Each check exchanges a fresh GitHub OIDC assertion for a proxy-only session at `https://agentsecret.astronlab.com`, sends one `GET` or `HEAD` through the named alias, and reports only the upstream status. A non-2xx status, a refused exchange or a malformed reply fails the job.
+
+```yaml
+  agentsecret:
+    needs: release
+    permissions:
+      contents: read
+      id-token: write
+    uses: astronlabltd/devops-pkg/.github/workflows/agentsecret.yml@HUB_SHA # v1
+    with:
+      checks: '[{"alias":"CLOUDFLARE_API","url":"https://api.cloudflare.com/client/v4/user/tokens/verify"}]'
+```
+
+- `checks` is a JSON array of 1 to 8 objects with `alias`, `url` and optional `method` (`GET` default, or `HEAD`). URLs must be public HTTPS hostnames without credentials, port or fragment. The broker still enforces each alias's own destination and method policy.
+- The job uses the same event guard as release (default-branch push, tag push or dispatch), runs on a GitHub-hosted runner and has no `secrets` mapping. Keep Cloudflare and Android credentials in the release job.
+- The hub script [deploy/agentsecret.mjs](deploy/agentsecret.mjs) installs the CLI version pinned in [deploy/agentsecret.json](deploy/agentsecret.json). It requires the asset's SHA-256 and runs `gh attestation verify` against the tagged `cli-release.yml` on a hosted runner before use. The CLI receives only the OIDC request variables and the broker origin. Self-test verifies the pin on every push.
+- To bump the CLI, change the version and digest in the pin from a release whose attestation verifies, then move `HUB_REF` as for any tool change.
+- Calls succeed only after the broker trusts the caller (R-9b). The owner approves one envelope (H18): `issuer` GitHub, `audience` the broker origin, `repository_owner_id`, the enrolled `repository_id`, `job_workflow_ref` `astronlabltd/devops-pkg/.github/workflows/agentsecret.yml@<hub sha>` with the same `job_workflow_sha`, the allowed caller ref, `push`/`workflow_dispatch`, `runner_environment` `github-hosted`, an alias ceiling and scope `secrets:proxy` only. Each hub release that changes this workflow adds its new SHA to that rule before callers move their pin. Delivering static secrets to CI (R-11) is not part of this workflow.
 
 ## Provision caller secrets
 
@@ -191,4 +212,4 @@ This command updates the named repository secrets immediately, one at a time. It
 
 Run `node --test` and `node scripts/hub-lint.mjs` (or `npm test` and `npm run lint`). Tests exercise the Python build steps, Bash release steps and Node verifier locally with stand-ins for external tools. No npm install or network is required. The policy checker accepts a strict two-space block YAML subset, including the shared release steps anchor. It checks each release script against the approved Bash commands. D1 tests inject a fake Wrangler on PATH and exercise the encrypted backup and refusal paths. Use `actionlint` for general workflow syntax when available. The self-test calls local workflows with the fixture on pushes and PRs. The release guard still applies.
 
-Next steps include AgentSecret R-9 workload status checks with `agentsecret request --workload --status-only`, R-11 static delivery, and R-10 minted tokens.
+Next steps include AgentSecret R-11 static delivery and R-10 minted tokens.

@@ -159,12 +159,75 @@ function checkReleaseJob(job, root, reject) {
   if (downloaded && !checkedOut) reject('require pinned hub checkout after artifact download');
 }
 
+// The OIDC job is a fixed shape: it holds no secrets, runs only the reviewed
+// hub script, and is the one hub job allowed to request id-token (R-9b).
+const agentSecretCanonical = `name: AgentSecret checks
+on:
+  workflow_call:
+    inputs:
+      checks:
+        type: string
+        required: true
+permissions:
+  contents: read
+env:
+  HUB_REF: 'HUB'
+jobs:
+  checks:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' &&
+       (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
+        startsWith(github.ref, 'refs/tags/')))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Require a GitHub-hosted runner
+        shell: bash
+        env:
+          HOST: \${{ runner.environment }}
+        run: |
+          [[ "$HOST" == github-hosted ]] || exit 1
+      - uses: actions/checkout@PIN # v0
+        with:
+          repository: astronlabltd/devops-pkg
+          ref: \${{ env.HUB_REF }}
+          path: hub
+          persist-credentials: false
+      - uses: actions/setup-node@PIN # v0
+        with:
+          node-version: '24'
+      - name: Run AgentSecret status checks
+        shell: bash
+        env:
+          CHECKS: \${{ inputs.checks }}
+          GH_TOKEN: \${{ github.token }}
+        run: node "$GITHUB_WORKSPACE/hub/deploy/agentsecret.mjs"
+      - name: Remove AgentSecret files
+        if: always() && runner.environment == 'github-hosted'
+        shell: bash
+        run: rm -rf -- "$RUNNER_TEMP/agentsecret"
+`;
+
+function checkAgentSecret(root, report) {
+  if (!sha.test(root.env?.HUB_REF)) report('HUB_REF must be a single top-level 40-character SHA');
+  const normal = JSON.parse(JSON.stringify(root), (key, value) =>
+    key === 'HUB_REF' && sha.test(value) ? 'HUB'
+      : key === 'uses' && typeof value === 'string' ? value.replace(/@[0-9a-f]{40}$/, '@PIN') : value);
+  if (JSON.stringify(normal) !== JSON.stringify(parseWorkflow(agentSecretCanonical).root))
+    report('AgentSecret workflow must match the reviewed OIDC job exactly');
+}
+
 export function lintFile(file, text) {
   const errors = [];
   const build = /^build\.ya?ml$/.test(basename(file));
   const release = /^release\.ya?ml$/.test(basename(file));
+  const agentsecret = /^agentsecret\.ya?ml$/.test(basename(file));
   const report = reason => errors.push(file + ': ' + reason);
   if (build && /\bsecrets\b/i.test(text)) report('build may not access secrets');
+  if (agentsecret && /\bsecrets\b/i.test(text)) report('AgentSecret OIDC job may not access secrets');
   try {
     const { root, fields } = parseWorkflow(text);
     if (build && (root.permissions?.contents !== 'read' || Object.keys(root.permissions).length !== 1))
@@ -225,6 +288,7 @@ export function lintFile(file, text) {
         }
       }
     }
+    if (agentsecret) checkAgentSecret(root, report);
     if (release) for (const [id, job] of Object.entries(root.jobs))
       checkReleaseJob(job, root, reason => report(id + ': ' + reason));
   } catch (error) { report(error.message); }

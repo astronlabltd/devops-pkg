@@ -26,6 +26,11 @@ jobs:
           ')
           git diff --exit-code "$HUB_REF" HEAD -- deploy schemas scripts/release-d1.mjs
       - run: node --test
+      - name: Verify pinned AgentSecret CLI
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node deploy/agentsecret.mjs --verify-only
   build:
     uses: ./.github/workflows/build.yml
     with:
