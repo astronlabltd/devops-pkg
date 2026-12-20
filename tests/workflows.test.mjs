@@ -265,9 +265,9 @@ test('Worker install and deploy use only the locked hub tool directory', t => {
   const { root, delivery, pack, verify, execute } = sandbox(t);
   const manifest = JSON.parse(readFileSync('deploy/wrangler/package.json'));
   const lock = JSON.parse(readFileSync('deploy/wrangler/package-lock.json'));
-  assert.deepEqual(manifest.dependencies, { wrangler: '4.128.0' });
+  assert.deepEqual(manifest.dependencies, { wrangler: '4.176.0' });
   assert.deepEqual(lock.packages[''].dependencies, manifest.dependencies);
-  assert.equal(lock.packages['node_modules/wrangler'].version, '4.128.0');
+  assert.equal(lock.packages['node_modules/wrangler'].version, '4.176.0');
   for (const [name, entry] of Object.entries(lock.packages)) {
     if (name) assert.match(entry.integrity, /^sha512-/);
   }
