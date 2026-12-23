@@ -1,5 +1,11 @@
 # Cloudflare recovery operations
 
+> **Status in this repository:** only the helper `scripts/cloudflare-recovery.mjs`
+> and its tests are here. The reusable workflow
+> (`.github/workflows/cloudflare-recovery.yml`), the deploy workflow that calls
+> it and the receipts in `docs/evidence/dp-001/` stayed in the legacy repository
+> history. Text below that mentions them describes the legacy setup.
+
 The reusable recovery workflow is `.github/workflows/cloudflare-recovery.yml`.
 It accepts only the existing Cloudflare caller allowlist, checks out the caller
 source at its full commit SHA, and checks out this helper at
