@@ -101,7 +101,7 @@ export function parseInputs(env) {
   if (inputs.operation === 'release-index') {
     if (env.RELEASE_INDEX_ENABLED !== 'true') fail('RELEASE_INDEX_DISABLED', 'Release-index recovery requires explicit opt-in.');
     if (!['backup', 'restore'].includes(inputs.releaseIndexAction)) fail('INVALID_RELEASE_ACTION', 'Release-index action must be backup or restore.');
-    if (!inputs.releaseVerifierDirectory) fail('MISSING_RELEASE_TRUST', 'Pinned Serious Skills verifier checkout is required.');
+    if (!inputs.releaseVerifierDirectory) fail('MISSING_RELEASE_TRUST', 'Pinned release-source verifier checkout is required.');
     if (inputs.releaseIndexAction === 'restore' && (inputs.releaseDbName === inputs.releaseDestinationDbName || inputs.releaseDbId === inputs.releaseDestinationDbId)) fail('CONFLICTING_IDENTITIES', 'Release source and destination databases must be distinct.');
     if (inputs.releaseIndexAction === 'restore' && (!inputs.backupRunId || !inputs.backupSourceSha)) fail('MISSING_INPUT', 'Backup run ID and source SHA are required for release-index restore provenance.');
     if (inputs.releaseIndexAction === 'restore' && (!SAFE_ID.test(inputs.backupRunId) || !FULL_SHA.test(inputs.backupSourceSha) || !SHA256.test(inputs.backupDigest))) fail('INVALID_BACKUP_PROVENANCE', 'Release-index backup provenance is invalid.');
@@ -613,18 +613,18 @@ export async function loadReleaseTrust(verifierDirectory, workspace) {
   const cliPath = resolve(candidate, 'packages/cli/src/index.ts');
   const [moduleUrl, cliSource] = await Promise.all([realpath(modulePath), readFile(cliPath, 'utf8')]);
   const match = cliSource.match(/PINNED_RELEASE_PUBLIC_KEY\s*=\s*['"]([A-Za-z0-9_+/=-]+)['"]/u);
-  if (!match) fail('INVALID_RELEASE_TRUST', 'Pinned Serious Skills source has no recognized runtime release trust key.');
+  if (!match) fail('INVALID_RELEASE_TRUST', 'Pinned release-source source has no recognized runtime release trust key.');
   let verifier;
-  try { verifier = await import(pathToFileURL(moduleUrl).href); } catch { fail('INVALID_RELEASE_TRUST', 'Pinned Serious Skills publication verifier could not be loaded.'); }
-  if (typeof verifier.verifyReleasePublication !== 'function') fail('INVALID_RELEASE_TRUST', 'Pinned Serious Skills publication verifier is unavailable.');
+  try { verifier = await import(pathToFileURL(moduleUrl).href); } catch { fail('INVALID_RELEASE_TRUST', 'Pinned release-source publication verifier could not be loaded.'); }
+  if (typeof verifier.verifyReleasePublication !== 'function') fail('INVALID_RELEASE_TRUST', 'Pinned release-source publication verifier is unavailable.');
   return { verifyReleasePublication: verifier.verifyReleasePublication, publicKey: match[1] };
 }
 
 async function resolveReleaseVerifierDirectory(verifierDirectory, workspace) {
-  if (verifierDirectory !== '../serious-skills') fail('INVALID_RELEASE_TRUST', 'Pinned Serious Skills verifier must use the designated sibling checkout.');
+  if (verifierDirectory !== '../release-source') fail('INVALID_RELEASE_TRUST', 'Pinned release-source verifier must use the designated sibling checkout.');
   const root = await realpath(workspace);
   const candidate = await realpath(resolve(root, verifierDirectory));
-  if (candidate !== resolve(root, '..', 'serious-skills')) fail('INVALID_RELEASE_TRUST', 'Pinned Serious Skills verifier checkout resolved outside its designated location.');
+  if (candidate !== resolve(root, '..', 'release-source')) fail('INVALID_RELEASE_TRUST', 'Pinned release-source verifier checkout resolved outside its designated location.');
   return candidate;
 }
 
@@ -640,13 +640,13 @@ export function createReleaseIndexBackup({ rows, objects }) {
     }
   }
   if (objectRecords.length !== byKey.size) fail('UNREFERENCED_RELEASE_OBJECT', 'Release backup contains objects not referenced by its index.');
-  return Buffer.from(JSON.stringify({ format: 'serious-skills-release-index-backup/v1', rows, objects: objectRecords }));
+  return Buffer.from(JSON.stringify({ format: 'release-index-backup/v1', rows, objects: objectRecords }));
 }
 
 export function restoreReleaseIndexBackup(serialized, existingKeys = []) {
   let bundle;
   try { bundle = JSON.parse(Buffer.from(serialized).toString('utf8')); } catch { fail('CORRUPT_RELEASE_BACKUP', 'Release-index backup is invalid.'); }
-  if (bundle.format !== 'serious-skills-release-index-backup/v1' || !Array.isArray(bundle.rows) || !Array.isArray(bundle.objects)) fail('CORRUPT_RELEASE_BACKUP', 'Release-index backup format is invalid.');
+  if (bundle.format !== 'release-index-backup/v1' || !Array.isArray(bundle.rows) || !Array.isArray(bundle.objects)) fail('CORRUPT_RELEASE_BACKUP', 'Release-index backup format is invalid.');
   const existing = new Set(existingKeys);
   if (bundle.objects.some((object) => existing.has(object.key))) fail('RELEASE_OBJECT_CONFLICT', 'Restore destination already contains a referenced immutable object.');
   const objects = bundle.objects.map((object) => {

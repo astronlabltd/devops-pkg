@@ -472,7 +472,7 @@ test('release verifier directory is only accepted for release-index', () => {
     DATABASE_NAME: 'fixture-db', EXPECTED_DATABASE_ID: DB_ID, MIGRATIONS_DIRECTORY: 'migrations', BACKUP_BUCKET: 'recovery-backups', RELEASE_VERIFIER_DIRECTORY: '',
   })));
   assert.throws(() => parseInputs(env('migrate', {
-    DATABASE_NAME: 'fixture-db', EXPECTED_DATABASE_ID: DB_ID, MIGRATIONS_DIRECTORY: 'migrations', BACKUP_BUCKET: 'recovery-backups', RELEASE_VERIFIER_DIRECTORY: '../serious-skills',
+    DATABASE_NAME: 'fixture-db', EXPECTED_DATABASE_ID: DB_ID, MIGRATIONS_DIRECTORY: 'migrations', BACKUP_BUCKET: 'recovery-backups', RELEASE_VERIFIER_DIRECTORY: '../release-source',
   })), { code: 'IRRELEVANT_INPUT' });
 });
 
@@ -548,8 +548,8 @@ test('release-index backup and restore use pinned verifier, encrypted R2 objects
   const keys = { artifactId: manifestFields.artifactId, manifestR2Key: `manifests/${manifestFields.product}/${manifestFields.version}/${sha(manifest)}.json` };
   const row = { product: 'root-plan-lifecycle', version: '1.0.0', published_at: '2026-10-01T00:00:00Z', minimum_cli_version: '1.0.0', sha256: sha(archive), ed25519_signature: signature, artifact_id: keys.artifactId, artifact_size: archive.length, manifest_r2_key: keys.manifestR2Key, manifest_sha256: sha(manifest), immutable_at: '2026-10-01T00:00:00Z' };
   const inputs = (action, extra = {}) => parseInputs(env('release-index', {
-    RELEASE_INDEX_ENABLED: 'true', RELEASE_INDEX_ACTION: action, RELEASE_DATABASE_NAME: 'serious-skills-db', RELEASE_DATABASE_ID: 'release-db-id',
-    RELEASE_BACKUP_KEY: 'recovery/release-index.enc', RELEASE_VERIFIER_DIRECTORY: '../serious-skills',
+    RELEASE_INDEX_ENABLED: 'true', RELEASE_INDEX_ACTION: action, RELEASE_DATABASE_NAME: 'release-source-db', RELEASE_DATABASE_ID: 'release-db-id',
+    RELEASE_BACKUP_KEY: 'recovery/release-index.enc', RELEASE_VERIFIER_DIRECTORY: '../release-source',
     BACKUP_BUCKET: 'recovery-backups', ...extra,
   }));
   const trustLoader = async () => ({ verifyReleasePublication: fixtureReleaseVerifier, publicKey: FIXTURE_PUBLIC });
@@ -557,7 +557,7 @@ test('release-index backup and restore use pinned verifier, encrypted R2 objects
   const destinationObjects = new Map();
   const destinationDbRows = new Map();
   const sourceRunner = (args) => {
-    if (args[0] === 'd1' && args[1] === 'info') return { stdout: JSON.stringify({ name: 'serious-skills-db', uuid: 'release-db-id' }) };
+    if (args[0] === 'd1' && args[1] === 'info') return { stdout: JSON.stringify({ name: 'release-source-db', uuid: 'release-db-id' }) };
     if (args[0] === 'd1' && args[1] === 'execute') return { stdout: JSON.stringify([{ results: [row] }]) };
     if (args[0] === 'r2' && args.includes('get')) {
       const path = args[args.indexOf('--file') + 1]; const key = args[3];
@@ -577,7 +577,7 @@ test('release-index backup and restore use pinned verifier, encrypted R2 objects
   const restoreRunner = (args) => {
     restoreCalls.push(args);
     if (args[0] === 'd1' && args[1] === 'info') {
-      if (args[2] === 'serious-skills-db') throw new Error('deleted source must not be queried during restore');
+      if (args[2] === 'release-source-db') throw new Error('deleted source must not be queried during restore');
       return { stdout: JSON.stringify({ name: args[2], uuid: 'release-restore-id' }) };
     }
     if (failInsert && args[0] === 'd1' && args[1] === 'execute' && args.at(-1)?.startsWith('INSERT INTO releases')) throw new RecoveryError('SUBPROCESS_FAILED', 'hidden');
@@ -613,6 +613,6 @@ test('release-index backup and restore use pinned verifier, encrypted R2 objects
   assert.ok(restoreCalls.some((args) => args[0] === 'd1' && args[1] === 'execute' && args.at(-1)?.startsWith('INSERT INTO releases')));
   assert.equal(JSON.stringify(cleanRestore.commands).includes('INSERT INTO releases'), false);
   assert.equal(JSON.stringify(cleanRestore.commands).includes(signature), false);
-  assert.equal(restoreCalls.some((args) => args[0] === 'd1' && args[1] === 'info' && args[2] === 'serious-skills-db'), false);
+  assert.equal(restoreCalls.some((args) => args[0] === 'd1' && args[1] === 'info' && args[2] === 'release-source-db'), false);
   assert.equal(restoreCalls.filter((args) => args[0] === 'r2' && args.includes('get')).length, 11, 'the conflicted and failed attempts stop after bundle download and probes; the clean attempt also re-reads both restored objects');
 });

@@ -107,7 +107,7 @@ only. The receipt `sourceSha` is the full immutable caller SHA. The
 
 ## Release-index recovery boundary
 
-The fixture helpers use the current Serious Skills `releases` row fields:
+The fixture helpers use the current release-source `releases` row fields:
 `product`, `version`, `published_at`, `minimum_cli_version`, `sha256`,
 `ed25519_signature`, `artifact_id`, `artifact_size`, `manifest_r2_key`,
 `manifest_sha256`, and `immutable_at`. Both the immutable private-R2 manifest
@@ -115,14 +115,13 @@ and archive object are included in the encrypted bundle. Restore rejects
 existing destination keys; acceptance rejects an empty index, missing or empty
 objects, digest/size mismatches, and a failed signature-verifier result.
 
-The release helpers accept Serious Skills' existing
+The release helpers accept the release source's existing
 `verifyReleasePublication({ bucket, record, publicKey })` verifier contract.
 The verified immutable source module and trusted runtime public key must be
 bound by the release owner before a real release-index workflow can run. The
-repository currently has no confirmed immutable Serious Skills GitHub source
-identity or trusted public-key binding. Therefore this change does not claim a
-remote release-index backup, restore, or SS-005 acceptance. Its real drill is
-**pending SS-002**, which must produce the first non-empty signed release.
+release source has no confirmed immutable GitHub identity or trusted public-key
+binding here. Therefore this change does not claim a remote release-index backup
+or restore. Its real drill is pending the first non-empty signed release.
 
 ## 2026-10-06 remote staging drill
 
