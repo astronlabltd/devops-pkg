@@ -1,6 +1,6 @@
 # devops-pkg hub v1
 
-Reusable GitHub Actions workflows for callers under any owner. Build runs the caller's CI. Release takes the resulting tar and either verifies it, deploys a prebuilt Worker, or signs an Android App Bundle.
+Reusable GitHub Actions workflows for callers under any owner. Build runs the caller's CI. Release takes the resulting tar and either verifies it, deploys a prebuilt Worker, or signs an Android App Bundle. Play uploads that signed bundle to Google Play.
 
 ## Set up a caller
 
@@ -81,7 +81,7 @@ Release accepts `staging` or `production`. The [schema](schemas/deploy.schema.js
 
 Worker names use up to 51 lowercase letters, digits or hyphens and start with a letter or digit. Supply `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The hub generates the Wrangler config with default compatibility date `2025-01-01`. It installs Wrangler 4.176.0 and its locked dependencies with `npm ci --ignore-scripts --prefix "$GITHUB_WORKSPACE/hub/deploy/wrangler"` and runs `wrangler deploy --no-bundle` with the selected `--env`. Caller npm files, build hooks and Wrangler configuration never enter this directory.
 
-For Android supply `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Use a base64-encoded JKS or PKCS12 keystore that fits in a GitHub secret. The JDK JarSigner API signs with a fixed signature filename. Release reads entries back to verify them against the signing certificate, then runs `jarsigner -verify`. No Play Store publishing occurs.
+For Android supply `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Use a base64-encoded JKS or PKCS12 keystore that fits in a GitHub secret. The JDK JarSigner API signs with a fixed signature filename. Release reads entries back to verify them against the signing certificate, then runs `jarsigner -verify`. Release publishes nothing; [play.yml](#publish-to-google-play) does that.
 
 ### Worker with D1
 
@@ -154,13 +154,55 @@ JS
 
 Verify the recovered data in a fresh database before switching traffic. Protect and remove the plaintext after use. v1 does not automate recovery or rollback.
 
+## Publish to Google Play
+
+[play.yml](.github/workflows/play.yml) takes the `signed-<artifact-name>` bundle that release uploaded and sends it to one Play track. Sign-in is keyless: GitHub's OIDC token is exchanged for a short-lived Google token, so no service-account key is stored. It defaults to a **draft** on the **internal** track. Nothing reaches testers or users until the caller asks for `status: completed`.
+
+The hub holds no app IDs. Each caller passes its own `package-name`, and the upload stops if the bundle was built for a different one.
+
+```yaml
+  play:
+    needs: [build, release]
+    permissions:
+      contents: read
+      id-token: write
+    uses: astronlabltd/devops-pkg/.github/workflows/play.yml@HUB_SHA # v1
+    with:
+      artifact-name: ${{ needs.build.outputs.artifact-name }}
+      package-name: ${{ vars.PLAY_PACKAGE_NAME }}
+      gcp-workload-identity-provider: ${{ vars.GCP_PROVIDER }}
+      gcp-service-account: ${{ vars.PLAY_SERVICE_ACCOUNT }}
+```
+
+| Input | Value |
+| --- | --- |
+| `artifact-name` | The build artifact that release signed |
+| `package-name` | Application ID of the app, for example `com.example.app` |
+| `gcp-workload-identity-provider` | `projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>` |
+| `gcp-service-account` | Service account email |
+| `track` | `internal` (default), `alpha`, `beta` or `production` |
+| `status` | `draft` (default) or `completed` |
+| `release-notes` | Optional, `en-US`, up to 500 characters |
+
+The job runs on the same events as release, on a GitHub-hosted runner, and has no `secrets` mapping. Signing stays in release, which holds the upload key and has no OIDC token. To require an approval before a production upload, gate the caller's own workflow.
+
+### One-time Google setup
+
+1. In a Google Cloud project enable the Google Play Android Developer API, the IAM Service Account Credentials API and the Security Token Service API.
+2. Create a service account with no project roles.
+3. Create a Workload Identity pool and an OIDC provider for `https://token.actions.githubusercontent.com`. Map `google.subject=assertion.sub` and `attribute.repository_id=assertion.repository_id`. Set the attribute condition to your numeric owner ID and this workflow: `assertion.repository_owner_id == '<id>' && assertion.job_workflow_ref.startsWith('astronlabltd/devops-pkg/.github/workflows/play.yml@')`.
+4. Grant `roles/iam.workloadIdentityUser` on the service account to `principalSet://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/attribute.repository_id/<repository id>` for each app repository.
+5. In Play Console invite the service account and give it release permissions for those apps only.
+
+A new app's first bundle may still have to be uploaded by hand in Play Console; this has not been tried through the API.
+
 ## Security model
 
 - Build output is fully caller-controlled, including the manifest, tar, checksum and reported digest. The digest check only detects changes in transit between upload and download. Protect changes to CI, the default branch, release tags and dispatch access. Review build code and use narrowly scoped credentials.
 - Build declares only read access to contents and accepts no secrets. Never give build runners ambient credentials or place secrets in source, CI output or generated files. The hub cannot redact arbitrary files produced by caller code.
 - Release repeats the event guard and requests Ubuntu 24.04. Its first step fails unless the runner reports `github-hosted`. It skips PRs and ordinary branch pushes. Dispatch is allowed on the selected ref.
 - Release checks both the digest and checksum file before reading the tar. It rejects links, traversal and duplicate paths and copies only the selected payload to a fixed destination. The only checkout is the pinned hub, with credential persistence disabled. The verifier reads the schema from that checkout. Release never checks out the caller.
-- Pass secrets explicitly in the calling release job. Cloudflare credentials are scoped to migration and deploy steps. Only the migration step receives the backup key. Android secrets are scoped to signing. Credential-bearing tool output is suppressed. The keystore is created under `RUNNER_TEMP` with mode 0600 and removed by a failing-on-error `always()` step before upload. No credentials go to caches, summaries or step outputs. Build and release lint reject `id-token`. Only the fixed AgentSecret checks job may request it (see below), and that job holds no secrets.
+- Pass secrets explicitly in the calling release job. Cloudflare credentials are scoped to migration and deploy steps. Only the migration step receives the backup key. Android secrets are scoped to signing. Credential-bearing tool output is suppressed. The keystore is created under `RUNNER_TEMP` with mode 0600 and removed by a failing-on-error `always()` step before upload. No credentials go to caches, summaries or step outputs. Build and release lint reject `id-token`. Only two fixed jobs may request it, the AgentSecret checks job (see below) and the Play upload job (see above), and neither holds secrets.
 
 ### Updating the hub pin
 

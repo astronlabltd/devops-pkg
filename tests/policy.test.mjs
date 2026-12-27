@@ -78,6 +78,27 @@ test('only the reviewed AgentSecret job may request OIDC, pinned to the release 
   }
 });
 
+test('the Play job holds OIDC and no secrets, pinned to the release HUB_REF', () => {
+  const play = readFileSync('.github/workflows/play.yml', 'utf8');
+  assert.deepEqual(lintFile('play.yml', play), []);
+  assert.equal(parseWorkflow(play).root.env.HUB_REF, parseWorkflow(release).root.env.HUB_REF);
+  for (const [from, to] of [
+    ['default: draft', 'default: completed'],
+    ['default: internal', 'default: production'],
+    ['        type: string\n        required: true\n      gcp-workload', "        type: string\n        required: false\n        default: com.example.app\n      gcp-workload"],
+    ['id-token: write', 'id-token: write\n      packages: read'],
+    ['node "$GITHUB_WORKSPACE/hub/deploy/play.mjs"', 'node "$GITHUB_WORKSPACE/hub/deploy/play.mjs"\n          bash scripts/ci.sh'],
+    ['ref: ${{ env.HUB_REF }}', 'ref: main'],
+    ["github.event_name == 'workflow_dispatch' ||", "github.event_name == 'pull_request' ||"],
+    ['runs-on: ubuntu-24.04', 'runs-on: [self-hosted]'],
+    ['NOTES: ${{ inputs.release-notes }}', 'NOTES: ${{ secrets.TOKEN }}']
+  ]) {
+    const changed = play.replace(from, to);
+    assert.notEqual(changed, play, to);
+    assert.ok(lintFile('play.yml', changed).length, to);
+  }
+});
+
 test('build requires exactly contents read and rejects the entire secrets context', () => {
   for (const replacement of ['contents: write', 'issues: read', 'contents: read\n  packages: read'])
     assert.match(lintFile('build.yml', build.replace('contents: read', replacement)).join(), /only contents/);
