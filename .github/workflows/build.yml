@@ -24,31 +24,10 @@ permissions:
   contents: read
 
 jobs:
-  labels:
-    runs-on: ubuntu-24.04
-    outputs:
-      runner: ${{ steps.check.outputs.runner }}
-    steps:
-      - id: check
-        env:
-          LABELS: ${{ inputs.runner }}
-        shell: python3 -I {0}
-        run: |
-          import json, os
-          labels = json.loads(os.environ['LABELS'])
-          hosted = ('ubuntu-latest', 'ubuntu-24.04', 'ubuntu-22.04',
-                    'macos-latest', 'macos-15', 'macos-14',
-                    'windows-latest', 'windows-2025', 'windows-2022')
-          if labels not in [[label] for label in hosted] + [
-              ['self-hosted', 'app-factory'], ['self-hosted', 'ios-mac']
-          ]:
-              raise SystemExit('Unsupported runner labels')
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              print('runner=' + json.dumps(labels), file=output)
-
   build:
-    needs: labels
-    runs-on: ${{ fromJSON(needs.labels.outputs.runner) }}
+    # Only these runners are allowed. Any other value is not JSON, so the job fails
+    # before it is scheduled. A separate checking job would bill a hosted minute per run.
+    runs-on: ${{ fromJSON(contains(fromJSON('["ubuntu-latest","ubuntu-24.04","ubuntu-22.04","macos-latest","macos-15","macos-14","windows-latest","windows-2025","windows-2022","self-hosted,app-factory","self-hosted,ios-mac"]'), join(fromJSON(inputs.runner), ',')) && inputs.runner || 'Unsupported runner labels') }}
     outputs:
       artifact-name: ${{ inputs.upload-artifact && steps.pack.outputs.name || '' }}
       digest: ${{ steps.pack.outputs.digest }}

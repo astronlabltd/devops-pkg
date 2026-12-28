@@ -67,7 +67,7 @@ Release runs share a concurrency group per caller repository and deployment stag
 
 ## Artifact contract
 
-Build takes `runner` as a JSON array string. It defaults to `["ubuntu-24.04"]`. Hosted choices are one Ubuntu (latest, 24.04, 22.04), macOS (latest, 15, 14) or Windows (latest, 2025, 2022) label. The only two self-hosted choices are `["self-hosted","app-factory"]` and `["self-hosted","ios-mac"]`. Provide Bash and Python 3.11+ as `python3`. Use isolated, disposable runners for untrusted code.
+Build takes `runner` as a JSON array string. It defaults to `["ubuntu-24.04"]`. Hosted choices are one Ubuntu (latest, 24.04, 22.04), macOS (latest, 15, 14) or Windows (latest, 2025, 2022) label. The only two self-hosted choices are `["self-hosted","app-factory"]` and `["self-hosted","ios-mac"]`. Any other value fails the job before it is scheduled. Provide Bash and Python 3.11+ as `python3`. Use isolated, disposable runners for untrusted code.
 
 The `ci-script` input defaults to `scripts/ci.sh` and runs from the repository root. Put only public build outputs in `artifact-path` (default `dist`). Build packages regular files in sorted order with fixed tar metadata and rejects symlinks. It captures the repository's `.devops/deploy.json` after CI, overriding any copy in the output directory. If absent, build inserts `{"target":"none"}`. The `artifact-name` output identifies an upload containing `build.tar` and `build.tar.sha256`. The lowercase `digest` is SHA-256 of the tar bytes.
 
