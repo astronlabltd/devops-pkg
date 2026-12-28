@@ -241,6 +241,10 @@ on:
         type: string
         required: false
         default: ''
+      send-for-review:
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -297,6 +301,7 @@ jobs:
           TRACK: \${{ inputs.track }}
           STATUS: \${{ inputs.status }}
           NOTES: \${{ inputs.release-notes }}
+          REVIEW: \${{ inputs.send-for-review && 'send' || 'hold' }}
           PROVIDER: \${{ inputs.gcp-workload-identity-provider }}
           SERVICE_ACCOUNT: \${{ inputs.gcp-service-account }}
         run: node "$GITHUB_WORKSPACE/hub/deploy/play.mjs"

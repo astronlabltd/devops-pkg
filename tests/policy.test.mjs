@@ -85,6 +85,7 @@ test('the Play job holds OIDC and no secrets, pinned to the release HUB_REF', ()
   for (const [from, to] of [
     ['default: draft', 'default: completed'],
     ['default: internal', 'default: production'],
+    ['type: boolean\n        required: false\n        default: false', 'type: boolean\n        required: false\n        default: true'],
     ['        type: string\n        required: true\n      gcp-workload', "        type: string\n        required: false\n        default: com.example.app\n      gcp-workload"],
     ['id-token: write', 'id-token: write\n      packages: read'],
     ['node "$GITHUB_WORKSPACE/hub/deploy/play.mjs"', 'node "$GITHUB_WORKSPACE/hub/deploy/play.mjs"\n          bash scripts/ci.sh'],

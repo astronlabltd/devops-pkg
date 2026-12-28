@@ -187,6 +187,9 @@ The hub holds no app IDs. Each caller passes its own `package-name`, and the upl
 | `track` | `internal` (default), `alpha`, `beta` or `production` |
 | `status` | `draft` (default) or `completed` |
 | `release-notes` | Optional, `en-US`, up to 500 characters |
+| `send-for-review` | `false` (default) or `true` |
+
+The upload asks Google to hold its changes, and any other unsent Play Console changes, out of review. Google refuses that for some app states and says so; the run then fails with nothing committed. Check Publishing overview before retrying with `send-for-review: true`, because everything waiting there can go to review with the upload. A review already in progress always stops the upload instead of being cancelled.
 
 The job runs on the same events as release, on a GitHub-hosted runner, and has no `secrets` mapping. Signing stays in release, which holds the upload key and has no OIDC token. To require an approval before a production upload, gate the caller's own workflow.
 
