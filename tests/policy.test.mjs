@@ -119,6 +119,25 @@ test('release rejects unsafe env at workflow, job and step scope', () => {
   }
 });
 
+test('hub uploads expire after 3 days', () => {
+  for (const name of ['build.yml', 'release.yml']) {
+    const { jobs } = parseWorkflow(readFileSync('.github/workflows/' + name, 'utf8')).root;
+    const uploads = Object.values(jobs).flatMap(job => job.steps ?? [])
+      .filter(step => step.uses?.startsWith('actions/upload-artifact@'));
+    assert.ok(uploads.length, name);
+    for (const step of uploads) assert.equal(Number(step.with['retention-days']), 3, name);
+  }
+});
+
+test('build uploads by default and hides the artifact name when upload is off', () => {
+  const { on, jobs } = parseWorkflow(readFileSync('.github/workflows/build.yml', 'utf8')).root;
+  assert.equal(String(on.workflow_call.inputs['upload-artifact'].default), 'true');
+  assert.equal(jobs.build.outputs['artifact-name'], "${{ inputs.upload-artifact && steps.pack.outputs.name || '' }}");
+  const upload = jobs.build.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+  assert.equal(upload.if, 'inputs.upload-artifact');
+  assert.equal(upload['continue-on-error'], undefined);
+});
+
 test('release keeps all artifact paths outside the workspace', () => {
   const incoming = '${{ runner.temp }}/incoming';
   const signed = '${{ runner.temp }}/delivery/signed.aab';
