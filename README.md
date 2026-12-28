@@ -71,6 +71,10 @@ Build takes `runner` as a JSON array string. It defaults to `["ubuntu-24.04"]`. 
 
 The `ci-script` input defaults to `scripts/ci.sh` and runs from the repository root. Put only public build outputs in `artifact-path` (default `dist`). Build packages regular files in sorted order with fixed tar metadata and rejects symlinks. It captures the repository's `.devops/deploy.json` after CI, overriding any copy in the output directory. If absent, build inserts `{"target":"none"}`. The `artifact-name` output identifies an upload containing `build.tar` and `build.tar.sha256`. The lowercase `digest` is SHA-256 of the tar bytes.
 
+Build and signed artifacts expire after 3 days, because GitHub counts their storage against one shared allowance. Approve or re-run a release, or download a signed bundle, within that time; afterwards run the build again. Copy anything you need for longer elsewhere.
+
+Callers that only run checks can set `upload-artifact: false`. Build still runs CI and packs the output, but stores nothing, so a full storage allowance cannot fail it. `artifact-name` is then empty and release rejects it. Leave the default `true` when a release or Play job follows; there a failed upload fails the build.
+
 Release accepts `staging` or `production`. The [schema](schemas/deploy.schema.json) rejects extra properties. Only the following shapes are supported.
 
 | Deploy JSON | Required file at artifact root | Result |

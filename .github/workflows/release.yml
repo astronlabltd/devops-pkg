@@ -160,6 +160,7 @@ jobs:
           name: signed-${{ inputs.artifact-name }}
           path: ${{ runner.temp }}/delivery/signed.aab
           if-no-files-found: error
+          retention-days: 3
       - name: Remove isolated tool directory
         if: always() && runner.environment == 'github-hosted'
         shell: bash

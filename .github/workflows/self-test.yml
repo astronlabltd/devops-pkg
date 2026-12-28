@@ -35,6 +35,11 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       ci-script: tests/fixtures/caller/scripts/ci.sh
+  build-without-upload:
+    uses: ./.github/workflows/build.yml
+    with:
+      ci-script: tests/fixtures/caller/scripts/ci.sh
+      upload-artifact: false
   release:
     needs: [check, build]
     permissions:
