@@ -26,12 +26,16 @@ on:
         type: string
         required: false
         default: ''
+      send-for-review:
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
 
 env:
-  HUB_REF: '4141d91569c560702c1b90d381dd75bf4171ff74'
+  HUB_REF: 'f3b8bf7a6bbffff9e5dee614b4ec2fce12f7524a'
 
 concurrency:
   group: play-${{ github.repository }}-${{ inputs.package-name }}
@@ -82,6 +86,7 @@ jobs:
           TRACK: ${{ inputs.track }}
           STATUS: ${{ inputs.status }}
           NOTES: ${{ inputs.release-notes }}
+          REVIEW: ${{ inputs.send-for-review && 'send' || 'hold' }}
           PROVIDER: ${{ inputs.gcp-workload-identity-provider }}
           SERVICE_ACCOUNT: ${{ inputs.gcp-service-account }}
         run: node "$GITHUB_WORKSPACE/hub/deploy/play.mjs"
