@@ -12,6 +12,7 @@ const STS = 'https://sts.googleapis.com/v1/token';
 const IAM = 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/';
 const TRACKS = ['internal', 'alpha', 'beta', 'production'];
 const STATUSES = ['draft', 'completed'];
+const REVIEWS = ['hold', 'send'];
 
 export function parseInputs(env) {
   const need = (name, pattern, value = env[name] ?? '') => {
@@ -23,6 +24,7 @@ export function parseInputs(env) {
     packageName: need('PACKAGE', /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/),
     track: need('TRACK', new RegExp('^(' + TRACKS.join('|') + ')$')),
     status: need('STATUS', new RegExp('^(' + STATUSES.join('|') + ')$')),
+    review: need('REVIEW', new RegExp('^(' + REVIEWS.join('|') + ')$'), env.REVIEW || 'hold'),
     provider: need('PROVIDER',
       /^projects\/\d+\/locations\/global\/workloadIdentityPools\/[a-z0-9-]+\/providers\/[a-z0-9-]+$/),
     serviceAccount: need('SERVICE_ACCOUNT', /^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/),
@@ -97,7 +99,7 @@ export async function accessToken({ provider, serviceAccount }, env, fetchImpl =
 }
 
 export async function publish(inputs, token, fetchImpl = fetch) {
-  const { aab, packageName, track, status, notes } = inputs;
+  const { aab, packageName, track, status, review, notes } = inputs;
   const app = '/androidpublisher/v3/applications/' + packageName + '/edits';
   const edit = (await call(fetchImpl, 'Opening an edit', API + app, { token, body: '{}' })).id;
   if (!/^[A-Za-z0-9_-]+$/.test(edit ?? '')) throw Error('Opening an edit returned no id');
@@ -110,7 +112,11 @@ export async function publish(inputs, token, fetchImpl = fetch) {
   await call(fetchImpl, 'Track update', API + app + '/' + edit + '/tracks/' + track, {
     token, method: 'PUT', body: JSON.stringify({ track, releases: [release] })
   });
-  await call(fetchImpl, 'Commit', API + app + '/' + edit + ':commit', { token });
+  // Never cancel a review in progress. Unless asked to send, also keep this edit and any other
+  // unsent Play Console changes out of review; Google refuses the commit when it cannot hold them.
+  const query = '?changesInReviewBehavior=ERROR_IF_IN_REVIEW' +
+    (review === 'send' ? '' : '&changesNotSentForReview=true');
+  await call(fetchImpl, 'Commit', API + app + '/' + edit + ':commit' + query, { token });
   return bundle.versionCode;
 }
 
