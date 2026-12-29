@@ -54,15 +54,18 @@ function sandbox(t) {
   return { root, delivery, incoming, execute, pack, verify };
 }
 
-test('runner validation occurs before scheduling caller code', t => {
-  const { execute } = sandbox(t);
-  for (const labels of [['ubuntu-24.04'], ['self-hosted', 'app-factory'], ['self-hosted', 'ios-mac']]) {
-    const result = execute(step(build, 'check'), { LABELS: JSON.stringify(labels) });
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(result.output.slice(7)), labels);
-  }
-  for (const labels of [['self-hosted'], ['self-hosted', 'ios-mac', 'other'], 'ubuntu-24.04', { group: 'private' }])
-    assert.notEqual(execute(step(build, 'check'), { LABELS: JSON.stringify(labels) }).status, 0);
+test('runner validation occurs before scheduling caller code', () => {
+  // One job only: a separate checking job bills a hosted minute per run.
+  assert.deepEqual(Object.keys(build.jobs), ['build']);
+  const match = build.jobs.build['runs-on'].match(
+    /^\$\{\{ fromJSON\(contains\(fromJSON\('(\[[^']+\])'\), join\(fromJSON\(inputs\.runner\), ','\)\) && inputs\.runner \|\| 'Unsupported runner labels'\) \}\}$/);
+  assert.ok(match, build.jobs.build['runs-on']);
+  assert.deepEqual(JSON.parse(match[1]), [
+    'ubuntu-latest', 'ubuntu-24.04', 'ubuntu-22.04', 'macos-latest', 'macos-15', 'macos-14',
+    'windows-latest', 'windows-2025', 'windows-2022', 'self-hosted,app-factory', 'self-hosted,ios-mac'
+  ]);
+  // The fallback must stay unparsable, or an unsupported runner would be scheduled.
+  assert.throws(() => JSON.parse('Unsupported runner labels'));
 });
 
 test('deterministic tar, digest and checksum verification with verify-only defaults', t => {
