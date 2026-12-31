@@ -10,6 +10,14 @@ inputs:
   archive:
     description: New target path
     required: true
+  wait-seconds:
+    description: Maximum time to wait for the artifact
+    required: false
+    default: '0'
+  poll-seconds:
+    description: Seconds between looks, or empty for the calculated interval
+    required: false
+    default: ''
 outputs:
   archive:
     description: Absolute verified archive path
@@ -23,10 +31,418 @@ runs:
         INPUT_NAME: ${{ inputs.name }}
         INPUT_SHA256: ${{ inputs.sha256 }}
         INPUT_ARCHIVE: ${{ inputs.archive }}
+        INPUT_WAIT_SECONDS: ${{ inputs.wait-seconds }}
+        INPUT_POLL_SECONDS: ${{ inputs.poll-seconds }}
       run: node "$GITHUB_ACTION_PATH/../lib/fetch-prepare.mjs"
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
-        name: ${{ inputs.name }}
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-1
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-1.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-2
+      if: steps.wait-1.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-2.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-3
+      if: steps.wait-2.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-3.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-4
+      if: steps.wait-3.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-4.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-5
+      if: steps.wait-4.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-5.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-6
+      if: steps.wait-5.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-6.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-7
+      if: steps.wait-6.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-7.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-8
+      if: steps.wait-7.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-8.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-9
+      if: steps.wait-8.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-9.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-10
+      if: steps.wait-9.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-10.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-11
+      if: steps.wait-10.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-11.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-12
+      if: steps.wait-11.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-12.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-13
+      if: steps.wait-12.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-13.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-14
+      if: steps.wait-13.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-14.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-15
+      if: steps.wait-14.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-15.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-16
+      if: steps.wait-15.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-16.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-17
+      if: steps.wait-16.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-17.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-18
+      if: steps.wait-17.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-18.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-19
+      if: steps.wait-18.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-19.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-20
+      if: steps.wait-19.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-20.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-21
+      if: steps.wait-20.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-21.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-22
+      if: steps.wait-21.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-22.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-23
+      if: steps.wait-22.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-23.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-24
+      if: steps.wait-23.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-24.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-25
+      if: steps.wait-24.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-25.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-26
+      if: steps.wait-25.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-26.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-27
+      if: steps.wait-26.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-27.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-28
+      if: steps.wait-27.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-28.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
+        path: ${{ steps.prepare.outputs.directory }}
+    - id: wait-29
+      if: steps.wait-28.outputs.look == 'true'
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        INPUT_DEADLINE: ${{ steps.prepare.outputs.deadline }}
+        INPUT_POLL: ${{ steps.prepare.outputs.poll }}
+      run: node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"
+    - if: steps.wait-29.outputs.look == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name }}
+        merge-multiple: true
         path: ${{ steps.prepare.outputs.directory }}
     - id: finish
       if: always()

@@ -1,6 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseWorkflow } from '../scripts/workflow-yaml.mjs';
 
@@ -46,27 +46,37 @@ export function runAction(name, supplied, base = {}) {
   const steps = {};
   const results = [];
   let failed = false;
+  let downloadCount = 0;
   for (const step of doc.runs.steps) {
-    const always = step.if === 'always()';
-    if (failed && !always) continue;
+    if (step.if === 'always()') {
+      // always() runs even after a prior step failed.
+    } else if (failed) continue;
+    else if (step.if !== undefined) {
+      const condition = /^steps\.([\w-]+)\.outputs\.([\w-]+) == 'true'$/.exec(step.if);
+      if (!condition || steps[condition[1]]?.[condition[2]] !== 'true') continue;
+    }
     const stepInputs = Object.fromEntries(Object.entries(step.with || {}).map(([key, value]) =>
       [key, evaluate(value, inputs, steps, base.github || {})]));
     if (step.uses?.startsWith('actions/upload-artifact@')) {
       const path = resolve(root, stepInputs.path);
       const artifacts = base.artifacts || (base.artifacts = new Map());
       if (!existsSync(path)) { results.push({ status: 1, stdout: '', stderr: 'missing artifact' }); failed = true; continue; }
-      artifacts.set(stepInputs.name, { bytes: readFileSync(path), name: stepInputs.name });
+      artifacts.set(stepInputs.name, { bytes: readFileSync(path), name: stepInputs.name, filename: basename(path) });
       results.push({ status: 0, stdout: '', stderr: '' });
       continue;
     }
     if (step.uses?.startsWith('actions/download-artifact@')) {
-      const artifact = (base.artifacts || new Map()).get(stepInputs.name);
       const path = resolve(root, stepInputs.path);
       mkdirSync(path, { recursive: true });
-      if (!artifact) { results.push({ status: 1, stdout: '', stderr: 'missing artifact' }); failed = true; continue; }
-      writeFileSync(join(path, artifact.name + '.bin'), artifact.bytes, { flag: 'wx' });
-      (base.downloads || (base.downloads = [])).push(path);
+      const artifacts = base.artifacts || new Map();
+      const matches = [...artifacts.values()].filter(artifact => artifact.name === stepInputs.pattern);
+      for (const artifact of matches) {
+        writeFileSync(join(path, artifact.filename || `${artifact.name}.bin`), artifact.bytes, { flag: 'wx' });
+        (base.downloads || (base.downloads = [])).push(path);
+      }
       results.push({ status: 0, stdout: '', stderr: '' });
+      downloadCount++;
+      base.onDownload?.(downloadCount);
       continue;
     }
     const outputFile = join(temp, `harness-${results.length}.output`);

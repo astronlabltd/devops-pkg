@@ -17,6 +17,7 @@ runMain(() => {
     if (!/^[0-9a-f]{64}$/.test(expected)) throw new Failure('SHA-256 is invalid');
     if (!existsSync(directory) || !lstatSync(directory).isDirectory()) throw new Failure('Download directory is missing');
     const names = readdirSync(directory);
+    if (!names.length) throw new Failure('No archive arrived in time');
     if (names.length !== 1 || !safeName(names[0])) throw new Failure('Expected exactly one regular file');
     const source = join(directory, names[0]);
     if (!lstatSync(source).isFile()) throw new Failure('Expected exactly one regular file');

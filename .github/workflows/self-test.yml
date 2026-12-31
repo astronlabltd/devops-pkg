@@ -70,6 +70,19 @@ jobs:
         with:
           commit: ${{ github.sha }}
           directory: source
+      - id: retained-source
+        uses: ./actions/checkout
+        with:
+          commit: ${{ github.sha }}
+          directory: retained-source
+          keep-git: 'true'
+          extra-commits: full
+      - name: Check retained Git metadata
+        run: |
+          test -z "$(git -C retained-source status --porcelain)"
+          git -C retained-source log -1 --oneline
+          test -z "$(git -C retained-source remote)"
+          if git -C retained-source config --local --get-regexp '^http[.]'; then exit 1; fi
       - uses: ./actions/check-digests
         with:
           directory: ${{ steps.source.outputs.directory }}/actions
@@ -175,4 +188,15 @@ jobs:
           sha256: '0000000000000000000000000000000000000000000000000000000000000000'
           archive: ${{ runner.temp }}/refused.tar
       - if: steps.changed-archive.outcome != 'failure'
+        run: exit 1
+      - id: missing-artifact
+        continue-on-error: true
+        uses: ./actions/fetch
+        with:
+          name: missing-${{ matrix.runner }}
+          sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+          archive: ${{ runner.temp }}/missing.tar
+          wait-seconds: '10'
+          poll-seconds: '5'
+      - if: steps.missing-artifact.outcome != 'failure'
         run: exit 1

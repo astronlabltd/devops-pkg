@@ -4,13 +4,13 @@ These composite actions provide general CI steps. Pin callers to a reviewed 40-c
 
 | Step | Inputs | Outputs |
 | --- | --- | --- |
-| `checkout` | `commit` (required), `directory` (`.`), `token` (`github.token`) | absolute `directory`, verified `commit` |
+| `checkout` | `commit` (required), `directory` (`.`), `token` (`github.token`), `keep-git` (`false`), `extra-commits` (empty) | absolute `directory`, verified `commit` |
 | `check-digests` | `directory`, `list`, optional `list-sha256` | `sha256` of the list |
 | `prepare-tools` | multiline `archives`, `directory` | absolute `directory` |
 | `run-program` | `program`, `args-file`, `working-directory` (`.`), `timeout-seconds`, `output-file`, `show-output` (`false`), `allow-failure` (`false`) | `exit-status`, `timed-out`, absolute `output-file` |
 | `pack` | `directory`, `archive` | absolute `archive`, `sha256` |
 | `store` | `name`, `archive`, `sha256`, `retention-days` (`1`) | none |
-| `fetch` | `name`, `sha256`, new `archive` path | absolute `archive` |
+| `fetch` | `name`, `sha256`, new `archive` path, `wait-seconds` (`0`), `poll-seconds` (empty, calculated) | absolute `archive` |
 
 ## Example
 
@@ -66,7 +66,10 @@ The files are then in `unpacked/source.tar/`.
 - Git LFS files remain pointer files after `checkout`.
 - `prepare-tools` can extract an archive created by `pack`.
 - `check-digests` compares files, so it does not report an extra empty folder.
-- `checkout` removes `.git` after its checks, so later steps cannot run Git commands there. Submodules are refused.
+- By default `checkout` removes `.git` after its checks. `keep-git` accepts only `true` or `false`. With `keep-git: true`, it keeps the fetched objects and local checkout metadata, with no remote, branch, tag or credential; hooks are disabled and attribute conversion is off. `extra-commits` accepts full lowercase 40-character commit IDs or `full`. `full` fetches the complete history of the input commit and listed extra commits, not all branches or tags. Submodules are refused.
+- With kept `.git`, `pack` and `check-digests` treat its files like any other files under the selected directory.
+- `fetch` checks up to 30 times. `poll-seconds` must be 5 through 3600 and large enough to stay within 30 looks; an invalid interval reports the smallest allowed value. If omitted, the interval is `max(10, ceil(wait-seconds / 29))`. Waiting adds billed job time and needs no extra permission or token. The waiting job must already know the SHA-256: outputs of the storing job are readable only through `needs`, which waits for that job to end.
+- `actions/pinned/<action>-<commit>.sha256` lists every file digest for the exact artifact action commit used by `store` or `fetch`, including `action.yml` and its `dist/` main file. Check a list by checking out that action repository at the named commit and running `sha256sum -c <list-file>` from its root.
 - `pack` refuses links and files of 8 GiB or more.
 - `store` skips archives inside a hidden folder (a name that starts with `.`), and the step then fails. Anyone who can read the repository can download the artifact.
 - `FILES.sha256` lists every other file under `actions/`. It cannot hold its own digest: the commit ID fixes it, and the commit message records its SHA-256. To check a commit, run `sha256sum FILES.sha256` and `sha256sum -c FILES.sha256` in `actions/`.

@@ -98,7 +98,7 @@ const actionRuns = new Map([
   ['actions/run-program/action.yml', ['run-program']],
   ['actions/pack/action.yml', ['pack']],
   ['actions/store/action.yml', ['store']],
-  ['actions/fetch/action.yml', ['fetch-prepare', 'fetch-finish']]
+  ['actions/fetch/action.yml', ['fetch-prepare', ...Array(29).fill('fetch-wait'), 'fetch-finish']]
 ]);
 const artifactPins = new Set([
   'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
@@ -111,6 +111,14 @@ function checkComposite(file, root, fields, report) {
   if (root.runs?.using !== 'composite' || !Array.isArray(root.runs.steps))
     return report('require runs.using: composite and explicit steps');
   if (typeof root.inputs !== 'object' || !mapping(root.inputs)) report('require an inputs mapping');
+  const fetch = file === 'actions/fetch/action.yml';
+  const fetchCondition = index => {
+    if (index === 60) return 'always()';
+    if (index >= 3 && index <= 59 && index % 2 === 1)
+      return `steps.wait-${(index - 1) / 2}.outputs.look == 'true'`;
+    if (index >= 4 && index <= 58 && index % 2 === 0)
+      return `steps.wait-${index / 2 - 1}.outputs.look == 'true'`;
+  };
   for (const { parent, key, value, raw } of fields) {
     if (key.toLowerCase() === 'secrets') report('composite actions may not use secrets');
     if (key === 'uses' && (!artifactPins.has(value) || !/\s+#\s*v/.test(raw)))
@@ -119,20 +127,59 @@ function checkComposite(file, root, fields, report) {
     if (typeof value === 'string' && /\$\{\{\s*github\.token\s*\}\}/i.test(value) &&
         (file !== 'actions/checkout/action.yml' || parent !== root.inputs?.token || key !== 'default' || value !== '${{ github.token }}'))
       report('github.token is allowed only as checkout token default');
-    if (key === 'run' && (typeof value !== 'string' || !/^node \"\$GITHUB_ACTION_PATH\/\.\.\/lib\/[a-z-]+\.mjs\"$/.test(value)))
+    if (key === 'run' && (typeof value !== 'string' || !/^node "\$GITHUB_ACTION_PATH\/\.\.\/lib\/[a-z-]+\.mjs"$/.test(value)))
       report('run must use the constant action library command');
+    if (key.toLowerCase() === 'if') {
+      const index = root.runs.steps.indexOf(parent);
+      if (key !== 'if' || !fetch || fetchCondition(index) !== value)
+        report('if is allowed only in the exact fetch wait sequence');
+    }
   }
   const runs = root.runs.steps.filter(step => 'run' in step);
   if (runs.length !== expected.length) report('unexpected number of run steps');
+  if (fetch) {
+    const steps = root.runs.steps;
+    if (steps.length !== 61) report('fetch requires 30 download looks and 29 wait steps');
+    const pin = 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333';
+    const checkDownload = (step, index) => {
+      const condition = fetchCondition(index);
+      const expectedKeys = condition ? ['if', 'uses', 'with'] : ['uses', 'with'];
+      if (!step || step.uses !== pin || Object.keys(step).sort().join(',') !== expectedKeys.sort().join(','))
+        report('fetch download step must use the pinned action and exact condition');
+      const values = step?.with;
+      if (!mapping(values) || Object.keys(values).sort().join(',') !== 'merge-multiple,path,pattern' ||
+          values.pattern !== '${{ inputs.name }}' || values['merge-multiple'] !== 'true' ||
+          values.path !== '${{ steps.prepare.outputs.directory }}')
+        report('fetch download requires exactly pattern, merge-multiple and path');
+      if (condition && step?.if !== condition) report('fetch download has the wrong condition');
+      if (!condition && step && 'if' in step) report('first fetch download must be unconditional');
+    };
+    checkDownload(steps[1], 1);
+    for (let look = 1; look <= 29; look++) {
+      const waitIndex = 2 * look;
+      const wait = steps[waitIndex];
+      const condition = look === 1 ? undefined : `steps.wait-${look - 1}.outputs.look == 'true'`;
+      if (wait?.id !== `wait-${look}` || wait?.run !== 'node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"' ||
+          wait?.shell !== 'bash' || (condition ? wait.if !== condition : 'if' in (wait || {})))
+        report('fetch wait steps must follow the exact numbered sequence');
+      checkDownload(steps[waitIndex + 1], waitIndex + 1);
+    }
+    const finish = steps[60];
+    if (finish?.id !== 'finish' || finish?.run !== 'node "$GITHUB_ACTION_PATH/../lib/fetch-finish.mjs"' ||
+        finish?.shell !== 'bash' || finish?.if !== 'always()')
+      report('fetch finish must be the final always step');
+  }
   let runIndex = 0;
   for (const step of root.runs.steps) {
     if (step.uses) {
-      if (!artifactPins.has(step.uses) || Object.keys(step).some(key => !['uses', 'with'].includes(key)))
+      if (!artifactPins.has(step.uses) || Object.keys(step).some(key => !['uses', 'with', ...(fetch ? ['if'] : [])].includes(key)))
         report('only pinned artifact steps with explicit inputs are allowed');
       continue;
     }
     if (step.shell !== 'bash' || step.run !== `node "$GITHUB_ACTION_PATH/../lib/${expected[runIndex]}.mjs"`)
       report('run step must use shell: bash and its constant library command');
+    const expectedId = runIndex === 0 ? 'prepare' : runIndex === expected.length - 1 ? 'finish' : `wait-${runIndex}`;
+    if (fetch && step.id !== expectedId) report('fetch run step has the wrong id or position');
     if (typeof step.run === 'string' && step.run.includes('${{')) report('expressions are forbidden in run');
     if (!mapping(step.env)) report('run inputs must be passed through step env');
     else for (const [name, value] of Object.entries(step.env)) {

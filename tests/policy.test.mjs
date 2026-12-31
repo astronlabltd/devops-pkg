@@ -71,6 +71,24 @@ test('composite actions use constant scripts and only pinned artifact actions', 
   assert.match(lintFile(digestFile, digest).join(), /github.token is allowed only/);
 });
 
+test('fetch limits conditions, download inputs and wait step positions', () => {
+  const file = 'actions/fetch/action.yml';
+  const fetch = readFileSync(file, 'utf8');
+  assert.deepEqual(lintFile(file, fetch), []);
+  const wrongIf = fetch.replace("if: steps.wait-1.outputs.look == 'true'", 'if: always()');
+  assert.ok(lintFile(file, wrongIf).some(error => /if|condition/.test(error)), 'wrong fetch condition');
+  const extraInput = fetch.replace('        merge-multiple: true', '        merge-multiple: true\n        github-token: ${{ github.token }}');
+  assert.ok(lintFile(file, extraInput).some(error => /exactly pattern|exact condition/.test(error)), 'extra download input');
+  const start = fetch.indexOf('    - id: wait-1\n');
+  const nextDownload = fetch.indexOf("    - if: steps.wait-1.outputs.look == 'true'\n", start);
+  assert.ok(start >= 0 && nextDownload > start);
+  const missingWait = fetch.slice(0, start) + fetch.slice(nextDownload);
+  assert.ok(lintFile(file, missingWait).some(error => /wait|number|sequence/.test(error)), 'missing wait step');
+  const storeFile = 'actions/store/action.yml';
+  const store = readFileSync(storeFile, 'utf8').replace('    - uses: actions/upload-artifact', '    - if: always()\n      uses: actions/upload-artifact');
+  assert.ok(lintFile(storeFile, store).some(error => /if is allowed/.test(error)), 'if on another action');
+});
+
 test('only the reviewed AgentSecret job may request OIDC, pinned to the release HUB_REF', () => {
   const agentsecret = readFileSync('.github/workflows/agentsecret.yml', 'utf8');
   assert.deepEqual(lintFile('agentsecret.yml', agentsecret), []);

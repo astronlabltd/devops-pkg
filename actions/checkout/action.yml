@@ -12,6 +12,14 @@ inputs:
     description: Calling job token
     required: false
     default: ${{ github.token }}
+  keep-git:
+    description: Keep the checked out Git repository
+    required: false
+    default: 'false'
+  extra-commits:
+    description: Additional full commit IDs to fetch, or full for complete history
+    required: false
+    default: ''
 outputs:
   directory:
     description: Absolute checkout directory
@@ -28,4 +36,6 @@ runs:
         INPUT_COMMIT: ${{ inputs.commit }}
         INPUT_DIRECTORY: ${{ inputs.directory }}
         INPUT_TOKEN: ${{ inputs.token }}
+        INPUT_KEEP_GIT: ${{ inputs.keep-git }}
+        INPUT_EXTRA_COMMITS: ${{ inputs.extra-commits }}
       run: node "$GITHUB_ACTION_PATH/../lib/checkout.mjs"
