@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { deflateRawSync } from 'node:zlib';
 import { parseWorkflow } from '../scripts/workflow-yaml.mjs';
 
 export function workspace() {
@@ -28,6 +29,35 @@ function outputMap(file) {
     const at = line.indexOf('=');
     return [line.slice(0, at), line.slice(at + 1)];
   }));
+}
+
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function storedArtifactZip(bytes, filename) {
+  const name = Buffer.from(filename, 'utf8'), compressed = deflateRawSync(bytes), crc = crc32(bytes);
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(8, 6);
+  local.writeUInt16LE(8, 8); local.writeUInt16LE(name.length, 26);
+  const descriptor = Buffer.alloc(16);
+  descriptor.writeUInt32LE(0x08074b50, 0); descriptor.writeUInt32LE(crc, 4);
+  descriptor.writeUInt32LE(compressed.length, 8); descriptor.writeUInt32LE(bytes.length, 12);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6);
+  central.writeUInt16LE(8, 8); central.writeUInt16LE(8, 10); central.writeUInt32LE(crc, 16);
+  central.writeUInt32LE(compressed.length, 20); central.writeUInt32LE(bytes.length, 24);
+  central.writeUInt16LE(name.length, 28);
+  const centralOffset = local.length + name.length + compressed.length + descriptor.length;
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(central.length + name.length, 12); end.writeUInt32LE(centralOffset, 16);
+  return Buffer.concat([local, name, compressed, descriptor, central, name, end]);
 }
 
 export function runAction(name, supplied, base = {}) {
@@ -71,7 +101,10 @@ export function runAction(name, supplied, base = {}) {
       const artifacts = base.artifacts || new Map();
       const matches = [...artifacts.values()].filter(artifact => artifact.name === stepInputs.pattern);
       for (const artifact of matches) {
-        writeFileSync(join(path, artifact.filename || `${artifact.name}.bin`), artifact.bytes, { flag: 'wx' });
+        const stored = stepInputs['skip-decompress'] === 'true'
+          ? artifact.stored || storedArtifactZip(artifact.bytes, artifact.filename || `${artifact.name}.bin`)
+          : artifact.bytes;
+        writeFileSync(join(path, artifact.filename || `${artifact.name}.bin`), stored, { flag: 'wx' });
         (base.downloads || (base.downloads = [])).push(path);
       }
       results.push({ status: 0, stdout: '', stderr: '' });

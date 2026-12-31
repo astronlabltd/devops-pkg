@@ -10,7 +10,7 @@ These composite actions provide general CI steps. Pin callers to a reviewed 40-c
 | `run-program` | `program`, `args-file`, `working-directory` (`.`), `timeout-seconds`, `output-file`, `show-output` (`false`), `allow-failure` (`false`) | `exit-status`, `timed-out`, absolute `output-file` |
 | `pack` | `directory`, `archive` | absolute `archive`, `sha256` |
 | `store` | `name`, `archive`, `sha256`, `retention-days` (`1`) | none |
-| `fetch` | `name`, `sha256`, new `archive` path, `wait-seconds` (`0`), `poll-seconds` (empty, calculated) | absolute `archive` |
+| `fetch` | `name`, `sha256`, new `archive` path, `wait-seconds` (`0`), `poll-seconds` (empty, calculated); or, instead of `sha256` and `archive`: `allow-unknown-sha256` (`false`), `directory`, `max-archive-bytes`, `max-unpacked-bytes` | absolute `archive` or `directory`, `sha256` of the archive |
 
 ## Example
 
@@ -73,3 +73,23 @@ The files are then in `unpacked/source.tar/`.
 - `pack` refuses links and files of 8 GiB or more.
 - `store` skips archives inside a hidden folder (a name that starts with `.`), and the step then fails. Anyone who can read the repository can download the artifact.
 - `FILES.sha256` lists every other file under `actions/`. It cannot hold its own digest: the commit ID fixes it, and the commit message records its SHA-256. To check a commit, run `sha256sum FILES.sha256` and `sha256sum -c FILES.sha256` in `actions/`.
+
+## Fetching an archive without a known digest
+
+Set `allow-unknown-sha256` to `'true'`, give a new or empty real `directory` (not a link), and set both byte limits:
+
+```yaml
+- uses: astronlabltd/devops-pkg/actions/fetch@<40-character commit id>
+  with:
+    name: build-output
+    allow-unknown-sha256: 'true'
+    directory: restored
+    max-archive-bytes: '104857600'
+    max-unpacked-bytes: '100000000'
+```
+
+The `directory` output is absolute, `archive` is empty, and `sha256` is the digest of the archive that arrived. The content is untrusted: this digest identifies what arrived, not who stored it or whether it is safe. Any job in the run can store under the artifact name. Check the content before running or sourcing it, or before passing it to a privileged job.
+
+The download action fetches the stored file before this action can inspect it and provides no size limit or size output. An oversized stored file can use disk and time before the step rejects it and removes its private copy. `skip-decompress` keeps that action from unpacking the stored ZIP, so only the stored compressed file lands before its size check. The inflation stream then stops when it exceeds `max-archive-bytes`. The archive from `pack` is not compressed inside the stored ZIP, so `max-archive-bytes` must cover the full size of the files plus their headers. `max-unpacked-bytes` is enforced before each file write.
+
+This mode accepts only the single-file ZIP and tar form produced by `pack` and stored with `store`. It refuses links, unsupported entries, unsafe paths, malformed archives, and conflicting paths. Empty files and folders do not count toward `max-unpacked-bytes`; each still uses at least 512 bytes of `max-archive-bytes`.

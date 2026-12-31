@@ -180,6 +180,30 @@ jobs:
           name: actions-${{ matrix.runner }}
           sha256: ${{ needs.actions.outputs.sha256 }}
           archive: ${{ runner.temp }}/fetched.tar
+      - id: unknown-fetch
+        uses: ./actions/fetch
+        with:
+          name: actions-${{ matrix.runner }}
+          allow-unknown-sha256: 'true'
+          directory: ${{ runner.temp }}/unknown-fetch
+          max-archive-bytes: '4294967294'
+          max-unpacked-bytes: '4294967294'
+      - name: Compare fetched archive digest
+        env:
+          EXPECTED_SHA256: ${{ needs.actions.outputs.sha256 }}
+          ACTUAL_SHA256: ${{ steps.unknown-fetch.outputs.sha256 }}
+        run: test "$EXPECTED_SHA256" = "$ACTUAL_SHA256"
+      - id: unpack-limit
+        uses: ./actions/fetch
+        continue-on-error: true
+        with:
+          name: actions-${{ matrix.runner }}
+          allow-unknown-sha256: 'true'
+          directory: ${{ runner.temp }}/unknown-fetch-limited
+          max-archive-bytes: '4294967294'
+          max-unpacked-bytes: '1'
+      - if: steps.unpack-limit.outcome != 'failure'
+        run: exit 1
       - id: changed-archive
         continue-on-error: true
         uses: ./actions/fetch

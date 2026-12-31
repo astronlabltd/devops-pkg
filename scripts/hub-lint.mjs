@@ -147,10 +147,10 @@ function checkComposite(file, root, fields, report) {
       if (!step || step.uses !== pin || Object.keys(step).sort().join(',') !== expectedKeys.sort().join(','))
         report('fetch download step must use the pinned action and exact condition');
       const values = step?.with;
-      if (!mapping(values) || Object.keys(values).sort().join(',') !== 'merge-multiple,path,pattern' ||
+      if (!mapping(values) || Object.keys(values).sort().join(',') !== 'merge-multiple,path,pattern,skip-decompress' ||
           values.pattern !== '${{ inputs.name }}' || values['merge-multiple'] !== 'true' ||
-          values.path !== '${{ steps.prepare.outputs.directory }}')
-        report('fetch download requires exactly pattern, merge-multiple and path');
+          values.path !== '${{ steps.prepare.outputs.directory }}' || values['skip-decompress'] !== '${{ inputs.allow-unknown-sha256 }}')
+        report('fetch download requires exactly pattern, merge-multiple, path, and skip-decompress');
       if (condition && step?.if !== condition) report('fetch download has the wrong condition');
       if (!condition && step && 'if' in step) report('first fetch download must be unconditional');
     };

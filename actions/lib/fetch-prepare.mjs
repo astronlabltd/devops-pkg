@@ -1,13 +1,13 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { Failure, artifactName, input, inputPath, output, runMain } from './common.mjs';
+import { Failure, artifactName, input, output, runMain } from './common.mjs';
+import { fetchOptions } from './fetch-options.mjs';
 
 runMain(() => {
   artifactName();
-  const archive = inputPath(input('archive'));
-  const digest = input('sha256');
-  if (!/^[0-9a-f]{64}$/.test(digest)) throw new Failure('SHA-256 is invalid');
+  const options = fetchOptions();
+  if (!options.allowUnknown && !/^[0-9a-f]{64}$/.test(options.sha256)) throw new Failure('SHA-256 is invalid');
   const waitText = input('wait-seconds', '0');
   if (!/^\d+$/.test(waitText)) throw new Failure('wait-seconds must be a whole number from 0 through 21600');
   const wait = Number(waitText);
@@ -20,7 +20,7 @@ runMain(() => {
     throw new Failure('poll-seconds must be a whole number from 5 through 3600');
   const looks = Math.ceil(wait / poll) + 1;
   if (looks > 30) throw new Failure(`Smallest allowed poll-seconds is ${Math.ceil(wait / 29)}`);
-  if (existsSync(archive)) throw new Failure('Archive target already exists');
+  if (!options.allowUnknown && existsSync(options.archive)) throw new Failure('Archive target already exists');
   const directory = mkdtempSync(join(tmpdir(), 'action-fetch-'));
   try {
     output('directory', resolve(directory));

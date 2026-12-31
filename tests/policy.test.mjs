@@ -79,6 +79,10 @@ test('fetch limits conditions, download inputs and wait step positions', () => {
   assert.ok(lintFile(file, wrongIf).some(error => /if|condition/.test(error)), 'wrong fetch condition');
   const extraInput = fetch.replace('        merge-multiple: true', '        merge-multiple: true\n        github-token: ${{ github.token }}');
   assert.ok(lintFile(file, extraInput).some(error => /exactly pattern|exact condition/.test(error)), 'extra download input');
+  const missingSkip = fetch.replace(/        skip-decompress: \$\{\{ inputs\.allow-unknown-sha256 \}\}\n/, '');
+  assert.ok(lintFile(file, missingSkip).some(error => /exactly pattern/.test(error)), 'missing skip-decompress');
+  const changedSkip = fetch.replace('skip-decompress: ${{ inputs.allow-unknown-sha256 }}', 'skip-decompress: true');
+  assert.ok(lintFile(file, changedSkip).some(error => /exactly pattern/.test(error)), 'changed skip-decompress');
   const start = fetch.indexOf('    - id: wait-1\n');
   const nextDownload = fetch.indexOf("    - if: steps.wait-1.outputs.look == 'true'\n", start);
   assert.ok(start >= 0 && nextDownload > start);
