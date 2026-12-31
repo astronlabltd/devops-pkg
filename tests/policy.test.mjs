@@ -53,6 +53,24 @@ test('live workflows pass without OIDC permissions', () => {
     assert.doesNotMatch(readFileSync(file, 'utf8'), /id-token/i);
 });
 
+test('composite actions use constant scripts and only pinned artifact actions', () => {
+  const files = ['checkout', 'check-digests', 'prepare-tools', 'run-program', 'pack', 'store', 'fetch']
+    .map(name => `actions/${name}/action.yml`);
+  for (const file of files) assert.deepEqual(lintFile(file, readFileSync(file, 'utf8')), [], file);
+  const storeFile = 'actions/store/action.yml';
+  const store = readFileSync(storeFile, 'utf8');
+  assert.match(lintFile(storeFile, store.replace('shell: bash', 'shell: sh')).join(), /shell: bash/);
+  assert.match(lintFile(storeFile, store.replace('run: node "$GITHUB_ACTION_PATH/../lib/store.mjs"', 'run: node bad.mjs')).join(), /constant library command/);
+  assert.match(lintFile(storeFile, store.replace('INPUT_ARCHIVE:', 'ARCHIVE_PATH:')).join(), /INPUT_ env values/);
+  assert.match(lintFile(storeFile, store.replace('cf430e030ddbb5b0abf93d22962f4752f3646cd9', 'v7')).join(), /pinned artifact actions/);
+  assert.match(lintFile(storeFile, store.replace(' # v7.0.2', '')).join(), /version comments/);
+  assert.match(lintFile(storeFile, store.replace('description: Verify an archive and upload it as a workflow artifact', 'description: Verify an archive\nsecrets: forbidden')).join(), /may not use secrets/);
+  assert.match(lintFile(storeFile, store.replace('${{ inputs.sha256 }}', '${{ secrets.KEY }}')).join(), /may not use secrets/);
+  const digestFile = 'actions/check-digests/action.yml';
+  const digest = readFileSync(digestFile, 'utf8').replace('description: Directory to check', 'description: Directory to check\n    default: ${{ github.token }}');
+  assert.match(lintFile(digestFile, digest).join(), /github.token is allowed only/);
+});
+
 test('only the reviewed AgentSecret job may request OIDC, pinned to the release HUB_REF', () => {
   const agentsecret = readFileSync('.github/workflows/agentsecret.yml', 'utf8');
   assert.deepEqual(lintFile('agentsecret.yml', agentsecret), []);

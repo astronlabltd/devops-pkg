@@ -1,0 +1,52 @@
+name: Run program
+description: Run a program with arguments from a JSON file and a timeout
+inputs:
+  program:
+    description: Program path or executable name
+    required: true
+  args-file:
+    description: JSON array of argument strings
+    required: false
+    default: ''
+  working-directory:
+    description: Program working directory
+    required: false
+    default: .
+  timeout-seconds:
+    description: Timeout from 1 through 21600 seconds
+    required: true
+  output-file:
+    description: New output file for stdout and stderr
+    required: true
+  show-output:
+    description: Print captured output safely
+    required: false
+    default: 'false'
+  allow-failure:
+    description: Return success for a nonzero program status
+    required: false
+    default: 'false'
+outputs:
+  exit-status:
+    description: Program status code
+    value: ${{ steps.program.outputs.exit-status }}
+  timed-out:
+    description: Whether the timeout elapsed
+    value: ${{ steps.program.outputs.timed-out }}
+  output-file:
+    description: Absolute program output file
+    value: ${{ steps.program.outputs.output-file }}
+runs:
+  using: composite
+  steps:
+    - id: program
+      shell: bash
+      env:
+        INPUT_PROGRAM: ${{ inputs.program }}
+        INPUT_ARGS_FILE: ${{ inputs.args-file }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+        INPUT_OUTPUT_FILE: ${{ inputs.output-file }}
+        INPUT_SHOW_OUTPUT: ${{ inputs.show-output }}
+        INPUT_ALLOW_FAILURE: ${{ inputs.allow-failure }}
+      run: node "$GITHUB_ACTION_PATH/../lib/run-program.mjs"

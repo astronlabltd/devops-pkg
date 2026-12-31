@@ -1,5 +1,9 @@
 # devops-pkg hub v1
 
+## Reusable composite actions
+
+The [general reusable CI actions](actions/README.md) provide checkout, digest checks, tool preparation, program execution, packing and artifact transfer steps.
+
 Reusable GitHub Actions workflows for callers under any owner. Build runs the caller's CI. Release takes the resulting tar and either verifies it, deploys a prebuilt Worker, or signs an Android App Bundle. Play uploads that signed bundle to Google Play.
 
 ## Set up a caller

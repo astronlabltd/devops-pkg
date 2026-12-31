@@ -1,0 +1,31 @@
+name: Checkout exact commit
+description: Fetch one commit from the calling repository into an empty directory
+inputs:
+  commit:
+    description: Full lowercase commit SHA
+    required: true
+  directory:
+    description: Destination directory
+    required: false
+    default: .
+  token:
+    description: Calling job token
+    required: false
+    default: ${{ github.token }}
+outputs:
+  directory:
+    description: Absolute checkout directory
+    value: ${{ steps.checkout.outputs.directory }}
+  commit:
+    description: Verified commit SHA
+    value: ${{ steps.checkout.outputs.commit }}
+runs:
+  using: composite
+  steps:
+    - id: checkout
+      shell: bash
+      env:
+        INPUT_COMMIT: ${{ inputs.commit }}
+        INPUT_DIRECTORY: ${{ inputs.directory }}
+        INPUT_TOKEN: ${{ inputs.token }}
+      run: node "$GITHUB_ACTION_PATH/../lib/checkout.mjs"

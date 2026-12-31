@@ -1,0 +1,27 @@
+name: Check file digests
+description: Compare a directory with a strict SHA-256 list
+inputs:
+  directory:
+    description: Directory to check
+    required: true
+  list:
+    description: Digest list file
+    required: true
+  list-sha256:
+    description: Expected digest of the digest list
+    required: false
+    default: ''
+outputs:
+  sha256:
+    description: Digest of the digest list
+    value: ${{ steps.check.outputs.sha256 }}
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ inputs.directory }}
+        INPUT_LIST: ${{ inputs.list }}
+        INPUT_LIST_SHA256: ${{ inputs.list-sha256 }}
+      run: node "$GITHUB_ACTION_PATH/../lib/check-digests.mjs"

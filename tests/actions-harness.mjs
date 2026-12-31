@@ -1,0 +1,117 @@
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { parseWorkflow } from '../scripts/workflow-yaml.mjs';
+
+export function workspace() {
+  const root = mkdtempSync(join(tmpdir(), 'action-harness-'));
+  mkdirSync(join(root, 'tmp'));
+  return root;
+}
+
+export function evaluate(value, inputs, steps, github) {
+  if (typeof value !== 'string') return value;
+  const match = /^\$\{\{\s*(.*?)\s*\}\}$/.exec(value);
+  if (!match) return value;
+  const expression = match[1];
+  if (expression.startsWith('inputs.')) return inputs[expression.slice(7)];
+  if (expression === 'github.token') return github.token || '';
+  const outputMatch = /^steps\.([\w-]+)\.outputs\.([\w-]+)$/.exec(expression);
+  if (outputMatch) return steps[outputMatch[1]]?.[outputMatch[2]] || '';
+  throw new Error('Unsupported harness expression');
+}
+
+function outputMap(file) {
+  if (!existsSync(file)) return {};
+  return Object.fromEntries(readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => {
+    const at = line.indexOf('=');
+    return [line.slice(0, at), line.slice(at + 1)];
+  }));
+}
+
+export function runAction(name, supplied, base = {}) {
+  const actionPath = resolve('actions', name);
+  const doc = parseWorkflow(readFileSync(join(actionPath, 'action.yml'), 'utf8')).root;
+  const inputs = {};
+  for (const [key, spec] of Object.entries(doc.inputs || {})) {
+    if (Object.hasOwn(supplied, key)) inputs[key] = String(supplied[key]);
+    else if (spec.default !== undefined) inputs[key] = String(evaluate(spec.default, inputs, {}, base.github || {}));
+    else if (spec.required === 'true') throw new Error(`Missing harness input ${key}`);
+    else inputs[key] = '';
+  }
+  const root = base.workspace || workspace();
+  const temp = base.temp || join(root, 'tmp');
+  mkdirSync(temp, { recursive: true });
+  const steps = {};
+  const results = [];
+  let failed = false;
+  for (const step of doc.runs.steps) {
+    const always = step.if === 'always()';
+    if (failed && !always) continue;
+    const stepInputs = Object.fromEntries(Object.entries(step.with || {}).map(([key, value]) =>
+      [key, evaluate(value, inputs, steps, base.github || {})]));
+    if (step.uses?.startsWith('actions/upload-artifact@')) {
+      const path = resolve(root, stepInputs.path);
+      const artifacts = base.artifacts || (base.artifacts = new Map());
+      if (!existsSync(path)) { results.push({ status: 1, stdout: '', stderr: 'missing artifact' }); failed = true; continue; }
+      artifacts.set(stepInputs.name, { bytes: readFileSync(path), name: stepInputs.name });
+      results.push({ status: 0, stdout: '', stderr: '' });
+      continue;
+    }
+    if (step.uses?.startsWith('actions/download-artifact@')) {
+      const artifact = (base.artifacts || new Map()).get(stepInputs.name);
+      const path = resolve(root, stepInputs.path);
+      mkdirSync(path, { recursive: true });
+      if (!artifact) { results.push({ status: 1, stdout: '', stderr: 'missing artifact' }); failed = true; continue; }
+      writeFileSync(join(path, artifact.name + '.bin'), artifact.bytes, { flag: 'wx' });
+      (base.downloads || (base.downloads = [])).push(path);
+      results.push({ status: 0, stdout: '', stderr: '' });
+      continue;
+    }
+    const outputFile = join(temp, `harness-${results.length}.output`);
+    writeFileSync(outputFile, '');
+    const env = {
+      ...process.env, GITHUB_WORKSPACE: root, RUNNER_TEMP: temp, GITHUB_ACTION_PATH: actionPath,
+      GITHUB_OUTPUT: outputFile, ...(base.env || {})
+    };
+    for (const [key, value] of Object.entries(step.env || {}))
+      env[key] = String(evaluate(value, inputs, steps, base.github || {}));
+    const result = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', step.run], {
+      cwd: root, env, encoding: 'utf8', timeout: base.shellTimeout || 15000
+    });
+    const row = { status: result.status ?? 1, stdout: result.stdout || '', stderr: result.stderr || '', error: result.error };
+    results.push(row);
+    if (step.id) steps[step.id] = outputMap(outputFile);
+    if (row.status !== 0) failed = true;
+  }
+  const outputs = Object.fromEntries(Object.entries(doc.outputs || {}).map(([key, spec]) =>
+    [key, evaluate(spec.value, inputs, steps, base.github || {})]));
+  return { status: failed ? 1 : 0, results, outputs, steps, root, temp, artifacts: base.artifacts, downloads: base.downloads || [] };
+}
+
+export function git(cwd, ...args) {
+  const result = spawnSync('git', args, { cwd, encoding: null, env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' } });
+  if (result.status !== 0) throw new Error('fixture git command failed');
+  return result.stdout;
+}
+
+export function makeRepo(root, files = { 'file.txt': 'source bytes\n' }) {
+  const work = join(root, 'repo');
+  const bare = join(root, 'owner', 'repo.git');
+  mkdirSync(work, { recursive: true });
+  git(work, 'init', '-q');
+  git(work, 'config', 'user.name', 'Fixture');
+  git(work, 'config', 'user.email', 'fixture@example.invalid');
+  for (const [name, content] of Object.entries(files)) {
+    const path = join(work, name);
+    mkdirSync(join(path, '..'), { recursive: true });
+    writeFileSync(path, content);
+  }
+  git(work, 'add', '-A');
+  git(work, 'commit', '-qm', 'fixture');
+  const commit = git(work, 'rev-parse', 'HEAD').toString('ascii').trim();
+  mkdirSync(join(root, 'owner'), { recursive: true });
+  git(work, 'clone', '--bare', work, bare);
+  return { work, bare, commit };
+}

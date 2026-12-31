@@ -17,6 +17,14 @@ function* workflows(dir) {
   }
 }
 
+function* actionManifests(dir = 'actions') {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const file = join(dir, entry.name);
+    if (entry.isDirectory()) yield* actionManifests(file);
+    else if (entry.name === 'action.yml') yield file;
+  }
+}
+
 // Keep the release shell vocabulary small. In particular, a command with
 // additional arguments, redirections, or a second command must be reviewed.
 const install = 'npm ci --ignore-scripts --prefix "$GITHUB_WORKSPACE/hub/deploy/wrangler"';
@@ -83,6 +91,59 @@ function safeUploadPath(path) {
 }
 
 const mapping = value => typeof value === 'object' && !Array.isArray(value);
+const actionRuns = new Map([
+  ['actions/checkout/action.yml', ['checkout']],
+  ['actions/check-digests/action.yml', ['check-digests']],
+  ['actions/prepare-tools/action.yml', ['prepare-tools']],
+  ['actions/run-program/action.yml', ['run-program']],
+  ['actions/pack/action.yml', ['pack']],
+  ['actions/store/action.yml', ['store']],
+  ['actions/fetch/action.yml', ['fetch-prepare', 'fetch-finish']]
+]);
+const artifactPins = new Set([
+  'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
+  'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
+]);
+
+function checkComposite(file, root, fields, report) {
+  const expected = actionRuns.get(file);
+  if (!expected) return report('unknown composite action');
+  if (root.runs?.using !== 'composite' || !Array.isArray(root.runs.steps))
+    return report('require runs.using: composite and explicit steps');
+  if (typeof root.inputs !== 'object' || !mapping(root.inputs)) report('require an inputs mapping');
+  for (const { parent, key, value, raw } of fields) {
+    if (key.toLowerCase() === 'secrets') report('composite actions may not use secrets');
+    if (key === 'uses' && (!artifactPins.has(value) || !/\s+#\s*v/.test(raw)))
+      report('only pinned artifact actions with version comments are allowed');
+    if (typeof value === 'string' && /\$\{\{\s*secrets\./i.test(value)) report('composite actions may not use secrets');
+    if (typeof value === 'string' && /\$\{\{\s*github\.token\s*\}\}/i.test(value) &&
+        (file !== 'actions/checkout/action.yml' || parent !== root.inputs?.token || key !== 'default' || value !== '${{ github.token }}'))
+      report('github.token is allowed only as checkout token default');
+    if (key === 'run' && (typeof value !== 'string' || !/^node \"\$GITHUB_ACTION_PATH\/\.\.\/lib\/[a-z-]+\.mjs\"$/.test(value)))
+      report('run must use the constant action library command');
+  }
+  const runs = root.runs.steps.filter(step => 'run' in step);
+  if (runs.length !== expected.length) report('unexpected number of run steps');
+  let runIndex = 0;
+  for (const step of root.runs.steps) {
+    if (step.uses) {
+      if (!artifactPins.has(step.uses) || Object.keys(step).some(key => !['uses', 'with'].includes(key)))
+        report('only pinned artifact steps with explicit inputs are allowed');
+      continue;
+    }
+    if (step.shell !== 'bash' || step.run !== `node "$GITHUB_ACTION_PATH/../lib/${expected[runIndex]}.mjs"`)
+      report('run step must use shell: bash and its constant library command');
+    if (typeof step.run === 'string' && step.run.includes('${{')) report('expressions are forbidden in run');
+    if (!mapping(step.env)) report('run inputs must be passed through step env');
+    else for (const [name, value] of Object.entries(step.env)) {
+      const expression = typeof value === 'string' && /^\$\{\{\s*(inputs\.[\w-]+|steps\.[\w-]+\.outputs\.[\w-]+)\s*\}\}$/.exec(value);
+      if (!/^INPUT_[A-Z0-9_]+$/.test(name) || !expression ||
+          (expression[1].startsWith('inputs.') && !Object.hasOwn(root.inputs || {}, expression[1].slice(7))))
+        report('run inputs must use INPUT_ env values from declared inputs or step outputs');
+    }
+    runIndex++;
+  }
+}
 const hubInputs = {
   repository: 'astronlabltd/devops-pkg',
   ref: '${{ env.HUB_REF }}',
@@ -322,12 +383,17 @@ export function lintFile(file, text) {
   const release = /^release\.ya?ml$/.test(basename(file));
   const agentsecret = /^agentsecret\.ya?ml$/.test(basename(file));
   const play = /^play\.ya?ml$/.test(basename(file));
+  const composite = /^actions\/[^/]+\/action\.yml$/.test(file);
   const report = reason => errors.push(file + ': ' + reason);
   if (build && /\bsecrets\b/i.test(text)) report('build may not access secrets');
   if (agentsecret && /\bsecrets\b/i.test(text)) report('AgentSecret OIDC job may not access secrets');
   if (play && /\bsecrets\b/i.test(text)) report('Play OIDC job may not access secrets');
   try {
     const { root, fields } = parseWorkflow(text);
+    if (composite) {
+      checkComposite(file, root, fields, report);
+      return errors;
+    }
     if (build && (root.permissions?.contents !== 'read' || Object.keys(root.permissions).length !== 1))
       report('only contents: read allowed in build top-level permissions');
     const steps = new Set(Object.values(root.jobs).flatMap(job => job.steps ?? []));
@@ -352,7 +418,8 @@ export function lintFile(file, text) {
         const action = path.split('/').slice(0, 2).join('/');
         if (release && !['actions/upload-artifact', 'actions/download-artifact', 'actions/setup-node', 'actions/checkout'].includes(path))
           reject('no checkout or other unapproved release actions');
-        if (!/^\.\/\.github\/workflows\/(?:build|release)\.yml$/.test(path)) {
+        const selfTestLocal = file === '.github/workflows/self-test.yml' && /^\.\/actions\/[a-z-]+$/.test(path);
+        if (!selfTestLocal && !/^\.\/\.github\/workflows\/(?:build|release)\.yml$/.test(path)) {
           if (!approved.has(action)) reject('action is not allowlisted');
           if (rest.length || !sha.test(ref) || !/\s+#\s*v\d/.test(raw))
             reject('pin action by SHA with version comment');
@@ -395,7 +462,7 @@ export function lintFile(file, text) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const files = process.argv.length > 2 ? process.argv.slice(2) : [...workflows('.github')];
+  const files = process.argv.length > 2 ? process.argv.slice(2) : [...workflows('.github'), ...actionManifests()];
   const errors = files.flatMap(file => lintFile(file, readFileSync(file, 'utf8')));
   if (errors.length) {
     console.error(errors.join('\n'));
