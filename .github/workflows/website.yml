@@ -1,0 +1,106 @@
+name: Publish static website
+on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
+      worker:
+        type: string
+        required: true
+      account-id:
+        type: string
+        required: true
+      artifact-name:
+        type: string
+        required: false
+        default: ''
+      digest:
+        type: string
+        required: false
+        default: ''
+      domain:
+        type: string
+        required: false
+        default: ''
+      compatibility-date:
+        type: string
+        required: false
+        default: ''
+      version:
+        type: string
+        required: false
+        default: ''
+      html-handling:
+        type: string
+        required: false
+        default: auto-trailing-slash
+      not-found-handling:
+        type: string
+        required: false
+        default: none
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        required: false
+    outputs:
+      version:
+        value: ${{ jobs.website.outputs.version }}
+
+permissions:
+  contents: read
+
+env:
+  HUB_REF: 'ce5d456bd0ad5851cc6f5afb522d409853e5d9a0'
+
+concurrency:
+  group: website-${{ github.repository }}-${{ inputs.worker }}
+  cancel-in-progress: false
+
+jobs:
+  website:
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'push') &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.website.outputs.version }}
+    steps:
+      - name: Require a GitHub-hosted runner
+        shell: bash
+        env:
+          HOST: ${{ runner.environment }}
+        run: |
+          [[ "$HOST" == github-hosted ]] || exit 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.mode != 'go-live'
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/incoming
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: astronlabltd/devops-pkg
+          ref: ${{ env.HUB_REF }}
+          path: hub
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Install hub Wrangler
+        if: inputs.mode != 'go-live'
+        shell: bash
+        run: npm ci --ignore-scripts --prefix "$GITHUB_WORKSPACE/hub/deploy/wrangler"
+      - id: website
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          ARTIFACT: ${{ inputs.artifact-name }}
+          EXPECTED: ${{ inputs.digest }}
+          WORKER: ${{ inputs.worker }}
+          ACCOUNT_ID: ${{ inputs.account-id }}
+          DOMAIN: ${{ inputs.domain }}
+          COMPATIBILITY_DATE: ${{ inputs.compatibility-date }}
+          HTML_HANDLING: ${{ inputs.html-handling }}
+          NOT_FOUND_HANDLING: ${{ inputs.not-found-handling }}
+          VERSION: ${{ inputs.version }}
+          CLOUDFLARE_API_TOKEN: ${{ inputs.mode != 'check' && secrets.CLOUDFLARE_API_TOKEN || '' }}
+        run: node "$GITHUB_WORKSPACE/hub/deploy/website.mjs"
