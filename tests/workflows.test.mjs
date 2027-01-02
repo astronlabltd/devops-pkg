@@ -24,7 +24,7 @@ function sandbox(t) {
   const delivery = join(temp, 'delivery');
   mkdirSync(incoming, { recursive: true });
   for (const dir of ['deploy', 'schemas', 'scripts']) mkdirSync(join(root, 'hub', dir), { recursive: true });
-  for (const file of ['deploy/verify.mjs', 'deploy/manifest.mjs', 'schemas/deploy.schema.json', 'scripts/release-d1.mjs'])
+  for (const file of ['deploy/verify.mjs', 'deploy/build-tar.mjs', 'deploy/manifest.mjs', 'schemas/deploy.schema.json', 'scripts/release-d1.mjs'])
     copyFileSync(file, join(root, 'hub', file));
   mkdirSync(join(root, 'dist'));
   mkdirSync(join(root, '.devops'));
