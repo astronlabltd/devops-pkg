@@ -1,6 +1,6 @@
 # devops-pkg hub v1
 
-Reusable GitHub Actions workflows for callers under any owner. Build runs the caller's CI. Release takes the resulting tar and either verifies it, deploys a prebuilt Worker, or signs an Android App Bundle. Play uploads that signed bundle to Google Play.
+Reusable GitHub Actions workflows for callers under any owner. Build runs the caller's CI. Release takes the resulting tar and either verifies it, deploys a prebuilt Worker, or signs an Android App Bundle. Play uploads that signed bundle to Google Play. Website publishes static files to a Cloudflare Worker.
 
 ## Set up a caller
 
@@ -158,6 +158,58 @@ JS
 
 Verify the recovered data in a fresh database before switching traffic. Protect and remove the plaintext after use. v1 does not automate recovery or rollback.
 
+## Publish a static website
+
+[website.yml](.github/workflows/website.yml) has three modes. `check` validates the build and runs Wrangler's dry run without a token. `upload` stores a Worker version but leaves it offline and returns its version ID. `go-live` sends a chosen version to 100% traffic and can attach a custom domain. The Worker must already exist, and the run must be on the default branch. The artifact contains static files only; top-level `_worker.js` and hidden paths are refused, except `.well-known/` and `.assetsignore`.
+
+This caller runs manually. Select `upload` to build and upload a version, then enter its returned version ID on a later `go-live` run. Set `version` to an earlier version ID to go back.
+
+```yaml
+name: Website
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [upload, go-live]
+        required: true
+      version:
+        type: string
+        required: false
+jobs:
+  build:
+    if: inputs.mode == 'upload'
+    uses: astronlabltd/devops-pkg/.github/workflows/build.yml@HUB_SHA # v1
+    with:
+      artifact-path: dist
+  upload:
+    if: inputs.mode == 'upload'
+    needs: build
+    uses: astronlabltd/devops-pkg/.github/workflows/website.yml@HUB_SHA # v1
+    with:
+      mode: upload
+      worker: example-site
+      account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      artifact-name: ${{ needs.build.outputs.artifact-name }}
+      digest: ${{ needs.build.outputs.digest }}
+      compatibility-date: '2025-01-01'
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+  go-live:
+    if: inputs.mode == 'go-live'
+    uses: astronlabltd/devops-pkg/.github/workflows/website.yml@HUB_SHA # v1
+    with:
+      mode: go-live
+      worker: example-site
+      account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      domain: www.example.com
+      version: ${{ inputs.version }}
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+```
+
+Before attaching a domain, the hub refuses if A, AAAA or CNAME records already exist, or if another Worker owns the address. Clear those records yourself before retrying. The token needs Workers **Editor** on that one Worker. To attach a domain, it also needs **Zone > Workers Routes > Write** on that zone. After the address is attached, Workers Editor is enough for later go-live runs.
+
 ## Publish to Google Play
 
 [play.yml](.github/workflows/play.yml) takes the `signed-<artifact-name>` bundle that release uploaded and sends it to one Play track. Sign-in is keyless: GitHub's OIDC token is exchanged for a short-lived Google token, so no service-account key is stored. It defaults to a **draft** on the **internal** track. Nothing reaches testers or users until the caller asks for `status: completed`.
@@ -213,7 +265,7 @@ A new app's first bundle may still have to be uploaded by hand in Play Console; 
 
 ### Updating the hub pin
 
-Reusable workflows run in the caller's repository context. The hub uses a separate `HUB_REF` in [release.yml](.github/workflows/release.yml) so the checkout of `astronlabltd/devops-pkg` always supplies the reviewed verifier, schema, D1 migration script, signer and [Wrangler lockfile](deploy/wrangler/package-lock.json). Every caller needs read access to that hub commit through the checkout token, including for verify-only releases. A caller-scoped token may lack access to a separate private hub.
+Reusable workflows run in the caller's repository context. The hub uses a separate `HUB_REF` in [release.yml](.github/workflows/release.yml), [play.yml](.github/workflows/play.yml), [agentsecret.yml](.github/workflows/agentsecret.yml) and [website.yml](.github/workflows/website.yml), so each pinned checkout supplies the reviewed hub tools. Every caller needs read access to that hub commit through the checkout token, including for verify-only releases. A caller-scoped token may lack access to a separate private hub.
 
 For a hub release, commit the reviewed tools, schema and dependency files first. Set `HUB_REF` to that commit's full lowercase SHA in the workflow commit. Pin callers to the workflow commit. Keep both commits reachable. Merge the branch, never squash it. Tag each `HUB_REF` commit as `tools-<sha7>` using the first seven characters of its SHA and publish the tag with the release.
 
@@ -259,6 +311,6 @@ This command updates the named repository secrets immediately, one at a time. It
 
 ## Local checks and roadmap
 
-Run `node --test` and `node scripts/hub-lint.mjs` (or `npm test` and `npm run lint`). Tests exercise the Python build steps, Bash release steps and Node verifier locally with stand-ins for external tools. No npm install or network is required. The policy checker accepts a strict two-space block YAML subset, including the shared release steps anchor. It checks each release script against the approved Bash commands. D1 tests inject a fake Wrangler on PATH and exercise the encrypted backup and refusal paths. Use `actionlint` for general workflow syntax when available. The self-test calls local workflows with the fixture on pushes and PRs. The release guard still applies.
+Run `node --test` and `node scripts/hub-lint.mjs` (or `npm test` and `npm run lint`). Tests exercise the Python build steps, Bash release steps and Node scripts locally with stand-ins for external tools. No npm install or network is required. The policy checker accepts a strict two-space block YAML subset, including the shared release steps anchor. It checks each release script against the approved Bash commands. D1 and website tests inject fake tools and exercise refusal paths. Use `actionlint` for general workflow syntax when available. The self-test calls local workflows with the fixture on pushes and PRs. The release guard still applies.
 
 Next steps include AgentSecret R-11 static delivery and R-10 minted tokens.

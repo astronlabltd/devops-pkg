@@ -49,3 +49,15 @@ jobs:
       artifact-name: ${{ needs.build.outputs.artifact-name }}
       digest: ${{ needs.build.outputs.digest }}
       environment: staging
+  website:
+    needs: [check, build]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/website.yml
+    with:
+      mode: check
+      worker: example-site
+      account-id: '00000000000000000000000000000000'
+      artifact-name: ${{ needs.build.outputs.artifact-name }}
+      digest: ${{ needs.build.outputs.digest }}
+      compatibility-date: '2025-01-01'

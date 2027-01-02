@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseWorkflow } from './workflow-yaml.mjs';
+import { agentSecretCanonical, playCanonical, websiteCanonical } from './canonical-workflows.mjs';
 
 const approved = new Set([
   'actions/checkout', 'actions/download-artifact', 'actions/setup-node', 'actions/upload-artifact',
@@ -159,161 +160,13 @@ function checkReleaseJob(job, root, reject) {
   if (downloaded && !checkedOut) reject('require pinned hub checkout after artifact download');
 }
 
-// An OIDC job is a fixed shape: it holds no secrets and runs only the reviewed
-// hub script. Only the two below may request id-token (R-9b and Play upload).
-const agentSecretCanonical = `name: AgentSecret checks
-on:
-  workflow_call:
-    inputs:
-      checks:
-        type: string
-        required: true
-permissions:
-  contents: read
-env:
-  HUB_REF: 'HUB'
-jobs:
-  checks:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' &&
-       (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
-        startsWith(github.ref, 'refs/tags/')))
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - name: Require a GitHub-hosted runner
-        shell: bash
-        env:
-          HOST: \${{ runner.environment }}
-        run: |
-          [[ "$HOST" == github-hosted ]] || exit 1
-      - uses: actions/checkout@PIN # v0
-        with:
-          repository: astronlabltd/devops-pkg
-          ref: \${{ env.HUB_REF }}
-          path: hub
-          persist-credentials: false
-      - uses: actions/setup-node@PIN # v0
-        with:
-          node-version: '24'
-      - name: Run AgentSecret status checks
-        shell: bash
-        env:
-          CHECKS: \${{ inputs.checks }}
-          GH_TOKEN: \${{ github.token }}
-        run: node "$GITHUB_WORKSPACE/hub/deploy/agentsecret.mjs"
-      - name: Remove AgentSecret files
-        if: always() && runner.environment == 'github-hosted'
-        shell: bash
-        run: rm -rf -- "$RUNNER_TEMP/agentsecret"
-`;
-
-// The Play job is fixed the same way: it takes a signed bundle, holds no
-// secrets, and uses its OIDC token only in the reviewed upload script.
-const playCanonical = `name: Publish to Google Play
-on:
-  workflow_call:
-    inputs:
-      artifact-name:
-        type: string
-        required: true
-      package-name:
-        type: string
-        required: true
-      gcp-workload-identity-provider:
-        type: string
-        required: true
-      gcp-service-account:
-        type: string
-        required: true
-      track:
-        type: string
-        required: false
-        default: internal
-      status:
-        type: string
-        required: false
-        default: draft
-      release-notes:
-        type: string
-        required: false
-        default: ''
-      send-for-review:
-        type: boolean
-        required: false
-        default: false
-
-permissions:
-  contents: read
-
-env:
-  HUB_REF: 'HUB'
-
-concurrency:
-  group: play-\${{ github.repository }}-\${{ inputs.package-name }}
-  cancel-in-progress: false
-
-jobs:
-  publish:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' &&
-       (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
-        startsWith(github.ref, 'refs/tags/')))
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - name: Require a GitHub-hosted runner
-        shell: bash
-        env:
-          HOST: \${{ runner.environment }}
-        run: |
-          [[ "$HOST" == github-hosted ]] || exit 1
-      - name: Check inputs
-        env:
-          ARTIFACT: \${{ inputs.artifact-name }}
-        shell: bash
-        run: |
-          [[ "$ARTIFACT" =~ ^build-[0-9]+-[0-9]+$ ]] || exit 1
-      - uses: actions/download-artifact@PIN # v0
-        with:
-          name: signed-\${{ inputs.artifact-name }}
-          path: \${{ runner.temp }}/incoming
-      - uses: actions/checkout@PIN # v0
-        with:
-          repository: astronlabltd/devops-pkg
-          ref: \${{ env.HUB_REF }}
-          path: hub
-          persist-credentials: false
-      - uses: actions/setup-node@PIN # v0
-        with:
-          node-version: '24'
-      - name: Upload to Google Play
-        shell: bash
-        env:
-          AAB: \${{ runner.temp }}/incoming/signed.aab
-          PACKAGE: \${{ inputs.package-name }}
-          TRACK: \${{ inputs.track }}
-          STATUS: \${{ inputs.status }}
-          NOTES: \${{ inputs.release-notes }}
-          REVIEW: \${{ inputs.send-for-review && 'send' || 'hold' }}
-          PROVIDER: \${{ inputs.gcp-workload-identity-provider }}
-          SERVICE_ACCOUNT: \${{ inputs.gcp-service-account }}
-        run: node "$GITHUB_WORKSPACE/hub/deploy/play.mjs"
-`;
-
-function checkOidcJob(label, canonical, root, report) {
+function checkCanonicalWorkflow(label, canonical, root, report, kind = 'OIDC job') {
   if (!sha.test(root.env?.HUB_REF)) report('HUB_REF must be a single top-level 40-character SHA');
   const normal = JSON.parse(JSON.stringify(root), (key, value) =>
     key === 'HUB_REF' && sha.test(value) ? 'HUB'
       : key === 'uses' && typeof value === 'string' ? value.replace(/@[0-9a-f]{40}$/, '@PIN') : value);
   if (JSON.stringify(normal) !== JSON.stringify(parseWorkflow(canonical).root))
-    report(label + ' workflow must match the reviewed OIDC job exactly');
+    report(label + ' workflow must match the reviewed ' + kind + ' exactly');
 }
 
 export function lintFile(file, text) {
@@ -322,6 +175,7 @@ export function lintFile(file, text) {
   const release = /^release\.ya?ml$/.test(basename(file));
   const agentsecret = /^agentsecret\.ya?ml$/.test(basename(file));
   const play = /^play\.ya?ml$/.test(basename(file));
+  const website = /^website\.ya?ml$/.test(basename(file));
   const report = reason => errors.push(file + ': ' + reason);
   if (build && /\bsecrets\b/i.test(text)) report('build may not access secrets');
   if (agentsecret && /\bsecrets\b/i.test(text)) report('AgentSecret OIDC job may not access secrets');
@@ -352,7 +206,7 @@ export function lintFile(file, text) {
         const action = path.split('/').slice(0, 2).join('/');
         if (release && !['actions/upload-artifact', 'actions/download-artifact', 'actions/setup-node', 'actions/checkout'].includes(path))
           reject('no checkout or other unapproved release actions');
-        if (!/^\.\/\.github\/workflows\/(?:build|release)\.yml$/.test(path)) {
+        if (!/^\.\/\.github\/workflows\/(?:build|release|website)\.yml$/.test(path)) {
           if (!approved.has(action)) reject('action is not allowlisted');
           if (rest.length || !sha.test(ref) || !/\s+#\s*v\d/.test(raw))
             reject('pin action by SHA with version comment');
@@ -386,8 +240,9 @@ export function lintFile(file, text) {
         }
       }
     }
-    if (agentsecret) checkOidcJob('AgentSecret', agentSecretCanonical, root, report);
-    if (play) checkOidcJob('Play', playCanonical, root, report);
+    if (agentsecret) checkCanonicalWorkflow('AgentSecret', agentSecretCanonical, root, report);
+    if (play) checkCanonicalWorkflow('Play', playCanonical, root, report);
+    if (website) checkCanonicalWorkflow('Website', websiteCanonical, root, report, 'static website job');
     if (release) for (const [id, job] of Object.entries(root.jobs))
       checkReleaseJob(job, root, reason => report(id + ': ' + reason));
   } catch (error) { report(error.message); }
