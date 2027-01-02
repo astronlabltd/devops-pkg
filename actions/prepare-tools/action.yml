@@ -1,0 +1,22 @@
+name: Prepare tool archives
+description: Verify and extract archives into named directories
+inputs:
+  archives:
+    description: Multiline SHA-256 and archive path list
+    required: true
+  directory:
+    description: Extraction root
+    required: true
+outputs:
+  directory:
+    description: Absolute extraction root
+    value: ${{ steps.prepare.outputs.directory }}
+runs:
+  using: composite
+  steps:
+    - id: prepare
+      shell: bash
+      env:
+        INPUT_ARCHIVES: ${{ inputs.archives }}
+        INPUT_DIRECTORY: ${{ inputs.directory }}
+      run: node "$GITHUB_ACTION_PATH/../lib/prepare-tools.mjs"

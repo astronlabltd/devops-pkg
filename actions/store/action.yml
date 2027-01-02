@@ -1,0 +1,33 @@
+name: Store artifact
+description: Verify an archive and upload it as a workflow artifact
+inputs:
+  name:
+    description: Artifact name
+    required: true
+  archive:
+    description: Archive file path
+    required: true
+  sha256:
+    description: Expected archive digest
+    required: true
+  retention-days:
+    description: Artifact retention period
+    required: false
+    default: '1'
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        INPUT_NAME: ${{ inputs.name }}
+        INPUT_ARCHIVE: ${{ inputs.archive }}
+        INPUT_SHA256: ${{ inputs.sha256 }}
+        INPUT_RETENTION_DAYS: ${{ inputs.retention-days }}
+      run: node "$GITHUB_ACTION_PATH/../lib/store.mjs"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ steps.check.outputs.archive }}
+        if-no-files-found: error
+        retention-days: ${{ inputs.retention-days }}

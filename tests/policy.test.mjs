@@ -53,6 +53,46 @@ test('live workflows pass without OIDC permissions', () => {
     assert.doesNotMatch(readFileSync(file, 'utf8'), /id-token/i);
 });
 
+test('composite actions use constant scripts and only pinned artifact actions', () => {
+  const files = ['checkout', 'check-digests', 'prepare-tools', 'run-program', 'pack', 'store', 'fetch']
+    .map(name => `actions/${name}/action.yml`);
+  for (const file of files) assert.deepEqual(lintFile(file, readFileSync(file, 'utf8')), [], file);
+  const storeFile = 'actions/store/action.yml';
+  const store = readFileSync(storeFile, 'utf8');
+  assert.match(lintFile(storeFile, store.replace('shell: bash', 'shell: sh')).join(), /shell: bash/);
+  assert.match(lintFile(storeFile, store.replace('run: node "$GITHUB_ACTION_PATH/../lib/store.mjs"', 'run: node bad.mjs')).join(), /constant library command/);
+  assert.match(lintFile(storeFile, store.replace('INPUT_ARCHIVE:', 'ARCHIVE_PATH:')).join(), /INPUT_ env values/);
+  assert.match(lintFile(storeFile, store.replace('cf430e030ddbb5b0abf93d22962f4752f3646cd9', 'v7')).join(), /pinned artifact actions/);
+  assert.match(lintFile(storeFile, store.replace(' # v7.0.2', '')).join(), /version comments/);
+  assert.match(lintFile(storeFile, store.replace('description: Verify an archive and upload it as a workflow artifact', 'description: Verify an archive\nsecrets: forbidden')).join(), /may not use secrets/);
+  assert.match(lintFile(storeFile, store.replace('${{ inputs.sha256 }}', '${{ secrets.KEY }}')).join(), /may not use secrets/);
+  const digestFile = 'actions/check-digests/action.yml';
+  const digest = readFileSync(digestFile, 'utf8').replace('description: Directory to check', 'description: Directory to check\n    default: ${{ github.token }}');
+  assert.match(lintFile(digestFile, digest).join(), /github.token is allowed only/);
+});
+
+test('fetch limits conditions, download inputs and wait step positions', () => {
+  const file = 'actions/fetch/action.yml';
+  const fetch = readFileSync(file, 'utf8');
+  assert.deepEqual(lintFile(file, fetch), []);
+  const wrongIf = fetch.replace("if: steps.wait-1.outputs.look == 'true'", 'if: always()');
+  assert.ok(lintFile(file, wrongIf).some(error => /if|condition/.test(error)), 'wrong fetch condition');
+  const extraInput = fetch.replace('        merge-multiple: true', '        merge-multiple: true\n        github-token: ${{ github.token }}');
+  assert.ok(lintFile(file, extraInput).some(error => /exactly pattern|exact condition/.test(error)), 'extra download input');
+  const missingSkip = fetch.replace(/        skip-decompress: \$\{\{ inputs\.allow-unknown-sha256 \}\}\n/, '');
+  assert.ok(lintFile(file, missingSkip).some(error => /exactly pattern/.test(error)), 'missing skip-decompress');
+  const changedSkip = fetch.replace('skip-decompress: ${{ inputs.allow-unknown-sha256 }}', 'skip-decompress: true');
+  assert.ok(lintFile(file, changedSkip).some(error => /exactly pattern/.test(error)), 'changed skip-decompress');
+  const start = fetch.indexOf('    - id: wait-1\n');
+  const nextDownload = fetch.indexOf("    - if: steps.wait-1.outputs.look == 'true'\n", start);
+  assert.ok(start >= 0 && nextDownload > start);
+  const missingWait = fetch.slice(0, start) + fetch.slice(nextDownload);
+  assert.ok(lintFile(file, missingWait).some(error => /wait|number|sequence/.test(error)), 'missing wait step');
+  const storeFile = 'actions/store/action.yml';
+  const store = readFileSync(storeFile, 'utf8').replace('    - uses: actions/upload-artifact', '    - if: always()\n      uses: actions/upload-artifact');
+  assert.ok(lintFile(storeFile, store).some(error => /if is allowed/.test(error)), 'if on another action');
+});
+
 test('only the reviewed AgentSecret job may request OIDC, pinned to the release HUB_REF', () => {
   const agentsecret = readFileSync('.github/workflows/agentsecret.yml', 'utf8');
   assert.deepEqual(lintFile('agentsecret.yml', agentsecret), []);

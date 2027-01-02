@@ -1,0 +1,25 @@
+name: Pack directory
+description: Create a deterministic uncompressed tar and SHA-256 digest
+inputs:
+  directory:
+    description: Source directory
+    required: true
+  archive:
+    description: New tar file outside the source directory
+    required: true
+outputs:
+  archive:
+    description: Absolute tar file
+    value: ${{ steps.pack.outputs.archive }}
+  sha256:
+    description: Tar SHA-256 digest
+    value: ${{ steps.pack.outputs.sha256 }}
+runs:
+  using: composite
+  steps:
+    - id: pack
+      shell: bash
+      env:
+        INPUT_DIRECTORY: ${{ inputs.directory }}
+        INPUT_ARCHIVE: ${{ inputs.archive }}
+      run: node "$GITHUB_ACTION_PATH/../lib/pack.mjs"

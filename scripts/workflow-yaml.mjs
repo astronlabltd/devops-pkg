@@ -24,7 +24,7 @@ export function parseWorkflow(text) {
       if (!quoted) fail(number);
       return quoted[1]?.replaceAll("''", "'") ?? quoted[2];
     }
-    if (['on', 'needs'].includes(key) && /^\[[\w-]+(?:, *[\w-]+)*\]$/.test(token)) return token;
+    if (['on', 'needs', 'runner'].includes(key) && /^\[[\w.-]+(?:, *[\w.-]+)*\]$/.test(token)) return token;
     if (/^[{[&*!>|%@\x60]|: +|:$/.test(token)) fail(number);
     return token;
   }
@@ -83,6 +83,7 @@ export function parseWorkflow(text) {
   }
 
   const root = mapping(0);
-  if (typeof root.jobs !== 'object') throw Error('Expected a jobs mapping');
+  if (typeof root.jobs !== 'object' && root.runs?.using !== 'composite')
+    throw Error('Expected a jobs mapping or composite action');
   return { root, fields };
 }

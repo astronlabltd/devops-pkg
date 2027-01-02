@@ -18,6 +18,14 @@ function* workflows(dir) {
   }
 }
 
+function* actionManifests(dir = 'actions') {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const file = join(dir, entry.name);
+    if (entry.isDirectory()) yield* actionManifests(file);
+    else if (entry.name === 'action.yml') yield file;
+  }
+}
+
 // Keep the release shell vocabulary small. In particular, a command with
 // additional arguments, redirections, or a second command must be reviewed.
 const install = 'npm ci --ignore-scripts --prefix "$GITHUB_WORKSPACE/hub/deploy/wrangler"';
@@ -84,6 +92,106 @@ function safeUploadPath(path) {
 }
 
 const mapping = value => typeof value === 'object' && !Array.isArray(value);
+const actionRuns = new Map([
+  ['actions/checkout/action.yml', ['checkout']],
+  ['actions/check-digests/action.yml', ['check-digests']],
+  ['actions/prepare-tools/action.yml', ['prepare-tools']],
+  ['actions/run-program/action.yml', ['run-program']],
+  ['actions/pack/action.yml', ['pack']],
+  ['actions/store/action.yml', ['store']],
+  ['actions/fetch/action.yml', ['fetch-prepare', ...Array(29).fill('fetch-wait'), 'fetch-finish']]
+]);
+const artifactPins = new Set([
+  'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
+  'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
+]);
+
+function checkComposite(file, root, fields, report) {
+  const expected = actionRuns.get(file);
+  if (!expected) return report('unknown composite action');
+  if (root.runs?.using !== 'composite' || !Array.isArray(root.runs.steps))
+    return report('require runs.using: composite and explicit steps');
+  if (typeof root.inputs !== 'object' || !mapping(root.inputs)) report('require an inputs mapping');
+  const fetch = file === 'actions/fetch/action.yml';
+  const fetchCondition = index => {
+    if (index === 60) return 'always()';
+    if (index >= 3 && index <= 59 && index % 2 === 1)
+      return `steps.wait-${(index - 1) / 2}.outputs.look == 'true'`;
+    if (index >= 4 && index <= 58 && index % 2 === 0)
+      return `steps.wait-${index / 2 - 1}.outputs.look == 'true'`;
+  };
+  for (const { parent, key, value, raw } of fields) {
+    if (key.toLowerCase() === 'secrets') report('composite actions may not use secrets');
+    if (key === 'uses' && (!artifactPins.has(value) || !/\s+#\s*v/.test(raw)))
+      report('only pinned artifact actions with version comments are allowed');
+    if (typeof value === 'string' && /\$\{\{\s*secrets\./i.test(value)) report('composite actions may not use secrets');
+    if (typeof value === 'string' && /\$\{\{\s*github\.token\s*\}\}/i.test(value) &&
+        (file !== 'actions/checkout/action.yml' || parent !== root.inputs?.token || key !== 'default' || value !== '${{ github.token }}'))
+      report('github.token is allowed only as checkout token default');
+    if (key === 'run' && (typeof value !== 'string' || !/^node "\$GITHUB_ACTION_PATH\/\.\.\/lib\/[a-z-]+\.mjs"$/.test(value)))
+      report('run must use the constant action library command');
+    if (key.toLowerCase() === 'if') {
+      const index = root.runs.steps.indexOf(parent);
+      if (key !== 'if' || !fetch || fetchCondition(index) !== value)
+        report('if is allowed only in the exact fetch wait sequence');
+    }
+  }
+  const runs = root.runs.steps.filter(step => 'run' in step);
+  if (runs.length !== expected.length) report('unexpected number of run steps');
+  if (fetch) {
+    const steps = root.runs.steps;
+    if (steps.length !== 61) report('fetch requires 30 download looks and 29 wait steps');
+    const pin = 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333';
+    const checkDownload = (step, index) => {
+      const condition = fetchCondition(index);
+      const expectedKeys = condition ? ['if', 'uses', 'with'] : ['uses', 'with'];
+      if (!step || step.uses !== pin || Object.keys(step).sort().join(',') !== expectedKeys.sort().join(','))
+        report('fetch download step must use the pinned action and exact condition');
+      const values = step?.with;
+      if (!mapping(values) || Object.keys(values).sort().join(',') !== 'merge-multiple,path,pattern,skip-decompress' ||
+          values.pattern !== '${{ inputs.name }}' || values['merge-multiple'] !== 'true' ||
+          values.path !== '${{ steps.prepare.outputs.directory }}' || values['skip-decompress'] !== '${{ inputs.allow-unknown-sha256 }}')
+        report('fetch download requires exactly pattern, merge-multiple, path, and skip-decompress');
+      if (condition && step?.if !== condition) report('fetch download has the wrong condition');
+      if (!condition && step && 'if' in step) report('first fetch download must be unconditional');
+    };
+    checkDownload(steps[1], 1);
+    for (let look = 1; look <= 29; look++) {
+      const waitIndex = 2 * look;
+      const wait = steps[waitIndex];
+      const condition = look === 1 ? undefined : `steps.wait-${look - 1}.outputs.look == 'true'`;
+      if (wait?.id !== `wait-${look}` || wait?.run !== 'node "$GITHUB_ACTION_PATH/../lib/fetch-wait.mjs"' ||
+          wait?.shell !== 'bash' || (condition ? wait.if !== condition : 'if' in (wait || {})))
+        report('fetch wait steps must follow the exact numbered sequence');
+      checkDownload(steps[waitIndex + 1], waitIndex + 1);
+    }
+    const finish = steps[60];
+    if (finish?.id !== 'finish' || finish?.run !== 'node "$GITHUB_ACTION_PATH/../lib/fetch-finish.mjs"' ||
+        finish?.shell !== 'bash' || finish?.if !== 'always()')
+      report('fetch finish must be the final always step');
+  }
+  let runIndex = 0;
+  for (const step of root.runs.steps) {
+    if (step.uses) {
+      if (!artifactPins.has(step.uses) || Object.keys(step).some(key => !['uses', 'with', ...(fetch ? ['if'] : [])].includes(key)))
+        report('only pinned artifact steps with explicit inputs are allowed');
+      continue;
+    }
+    if (step.shell !== 'bash' || step.run !== `node "$GITHUB_ACTION_PATH/../lib/${expected[runIndex]}.mjs"`)
+      report('run step must use shell: bash and its constant library command');
+    const expectedId = runIndex === 0 ? 'prepare' : runIndex === expected.length - 1 ? 'finish' : `wait-${runIndex}`;
+    if (fetch && step.id !== expectedId) report('fetch run step has the wrong id or position');
+    if (typeof step.run === 'string' && step.run.includes('${{')) report('expressions are forbidden in run');
+    if (!mapping(step.env)) report('run inputs must be passed through step env');
+    else for (const [name, value] of Object.entries(step.env)) {
+      const expression = typeof value === 'string' && /^\$\{\{\s*(inputs\.[\w-]+|steps\.[\w-]+\.outputs\.[\w-]+)\s*\}\}$/.exec(value);
+      if (!/^INPUT_[A-Z0-9_]+$/.test(name) || !expression ||
+          (expression[1].startsWith('inputs.') && !Object.hasOwn(root.inputs || {}, expression[1].slice(7))))
+        report('run inputs must use INPUT_ env values from declared inputs or step outputs');
+    }
+    runIndex++;
+  }
+}
 const hubInputs = {
   repository: 'astronlabltd/devops-pkg',
   ref: '${{ env.HUB_REF }}',
@@ -175,6 +283,7 @@ export function lintFile(file, text) {
   const release = /^release\.ya?ml$/.test(basename(file));
   const agentsecret = /^agentsecret\.ya?ml$/.test(basename(file));
   const play = /^play\.ya?ml$/.test(basename(file));
+  const composite = /^actions\/[^/]+\/action\.yml$/.test(file);
   const website = /^website\.ya?ml$/.test(basename(file));
   const report = reason => errors.push(file + ': ' + reason);
   if (build && /\bsecrets\b/i.test(text)) report('build may not access secrets');
@@ -182,6 +291,10 @@ export function lintFile(file, text) {
   if (play && /\bsecrets\b/i.test(text)) report('Play OIDC job may not access secrets');
   try {
     const { root, fields } = parseWorkflow(text);
+    if (composite) {
+      checkComposite(file, root, fields, report);
+      return errors;
+    }
     if (build && (root.permissions?.contents !== 'read' || Object.keys(root.permissions).length !== 1))
       report('only contents: read allowed in build top-level permissions');
     const steps = new Set(Object.values(root.jobs).flatMap(job => job.steps ?? []));
@@ -206,7 +319,8 @@ export function lintFile(file, text) {
         const action = path.split('/').slice(0, 2).join('/');
         if (release && !['actions/upload-artifact', 'actions/download-artifact', 'actions/setup-node', 'actions/checkout'].includes(path))
           reject('no checkout or other unapproved release actions');
-        if (!/^\.\/\.github\/workflows\/(?:build|release|website)\.yml$/.test(path)) {
+        const selfTestLocal = file === '.github/workflows/self-test.yml' && /^\.\/actions\/[a-z-]+$/.test(path);
+        if (!selfTestLocal && !/^\.\/\.github\/workflows\/(?:build|release|website)\.yml$/.test(path)) {
           if (!approved.has(action)) reject('action is not allowlisted');
           if (rest.length || !sha.test(ref) || !/\s+#\s*v\d/.test(raw))
             reject('pin action by SHA with version comment');
@@ -250,7 +364,7 @@ export function lintFile(file, text) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const files = process.argv.length > 2 ? process.argv.slice(2) : [...workflows('.github')];
+  const files = process.argv.length > 2 ? process.argv.slice(2) : [...workflows('.github'), ...actionManifests()];
   const errors = files.flatMap(file => lintFile(file, readFileSync(file, 'utf8')));
   if (errors.length) {
     console.error(errors.join('\n'));

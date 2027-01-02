@@ -61,3 +61,178 @@ jobs:
       artifact-name: ${{ needs.build.outputs.artifact-name }}
       digest: ${{ needs.build.outputs.digest }}
       compatibility-date: '2025-01-01'
+  # Uses the Node that GitHub's image ships, as a caller would.
+  actions:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.packed.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: source
+        uses: ./actions/checkout
+        with:
+          commit: ${{ github.sha }}
+          directory: source
+      - id: retained-source
+        uses: ./actions/checkout
+        with:
+          commit: ${{ github.sha }}
+          directory: retained-source
+          keep-git: 'true'
+          extra-commits: full
+      - name: Check retained Git metadata
+        run: |
+          test -z "$(git -C retained-source status --porcelain)"
+          git -C retained-source log -1 --oneline
+          test -z "$(git -C retained-source remote)"
+          if git -C retained-source config --local --get-regexp '^http[.]'; then exit 1; fi
+      - uses: ./actions/check-digests
+        with:
+          directory: ${{ steps.source.outputs.directory }}/actions
+          list: ${{ steps.source.outputs.directory }}/actions/FILES.sha256
+      - id: packed
+        uses: ./actions/pack
+        with:
+          directory: ${{ steps.source.outputs.directory }}
+          archive: ${{ runner.temp }}/actions.tar
+      - uses: ./actions/prepare-tools
+        with:
+          archives: ${{ steps.packed.outputs.sha256 }}  ${{ steps.packed.outputs.archive }}
+          directory: ${{ runner.temp }}/prepared
+      - uses: ./actions/run-program
+        with:
+          program: node
+          args-file: tests/fixtures/actions/args.json
+          timeout-seconds: '10'
+          output-file: ${{ runner.temp }}/program.out
+          show-output: 'true'
+      - uses: ./actions/store
+        with:
+          name: actions-${{ matrix.runner }}
+          archive: ${{ steps.packed.outputs.archive }}
+          sha256: ${{ steps.packed.outputs.sha256 }}
+      - name: Change packed archive
+        env:
+          ARCHIVE: ${{ steps.packed.outputs.archive }}
+        run: node tests/action-workflow.mjs change-archive
+      - id: changed-archive-store
+        continue-on-error: true
+        uses: ./actions/store
+        with:
+          name: changed-${{ matrix.runner }}
+          archive: ${{ runner.temp }}/changed.tar
+          sha256: ${{ steps.packed.outputs.sha256 }}
+      - if: steps.changed-archive-store.outcome != 'failure'
+        run: exit 1
+      - id: wrong-commit
+        continue-on-error: true
+        uses: ./actions/checkout
+        with:
+          commit: '0000000000000000000000000000000000000000'
+          directory: wrong-commit
+      - if: steps.wrong-commit.outcome != 'failure'
+        run: exit 1
+      - name: Save test file
+        env:
+          SOURCE_DIR: ${{ steps.source.outputs.directory }}
+        run: node tests/action-workflow.mjs save
+      - name: Change test file
+        env:
+          SOURCE_DIR: ${{ steps.source.outputs.directory }}
+        run: node tests/action-workflow.mjs change
+      - id: changed-file
+        continue-on-error: true
+        uses: ./actions/check-digests
+        with:
+          directory: ${{ steps.source.outputs.directory }}/actions
+          list: ${{ steps.source.outputs.directory }}/actions/FILES.sha256
+      - if: steps.changed-file.outcome != 'failure'
+        run: exit 1
+      - name: Restore test file
+        env:
+          SOURCE_DIR: ${{ steps.source.outputs.directory }}
+        run: node tests/action-workflow.mjs restore
+      - name: Add extra file
+        env:
+          SOURCE_DIR: ${{ steps.source.outputs.directory }}
+        run: node tests/action-workflow.mjs extra
+      - id: extra-file
+        continue-on-error: true
+        uses: ./actions/check-digests
+        with:
+          directory: ${{ steps.source.outputs.directory }}/actions
+          list: ${{ steps.source.outputs.directory }}/actions/FILES.sha256
+      - if: steps.extra-file.outcome != 'failure'
+        run: exit 1
+  # Both machines must have packed the same bytes: one digest is checked against both.
+  actions-fetch:
+    needs: actions
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./actions/fetch
+        with:
+          name: actions-${{ matrix.runner }}
+          sha256: ${{ needs.actions.outputs.sha256 }}
+          archive: ${{ runner.temp }}/fetched.tar
+      - id: unknown-fetch
+        uses: ./actions/fetch
+        with:
+          name: actions-${{ matrix.runner }}
+          allow-unknown-sha256: 'true'
+          directory: ${{ runner.temp }}/unknown-fetch
+          max-archive-bytes: '4294967294'
+          max-unpacked-bytes: '4294967294'
+      - name: Compare fetched archive digest
+        env:
+          EXPECTED_SHA256: ${{ needs.actions.outputs.sha256 }}
+          ACTUAL_SHA256: ${{ steps.unknown-fetch.outputs.sha256 }}
+        run: test "$EXPECTED_SHA256" = "$ACTUAL_SHA256"
+      - id: unpack-limit
+        uses: ./actions/fetch
+        continue-on-error: true
+        with:
+          name: actions-${{ matrix.runner }}
+          allow-unknown-sha256: 'true'
+          directory: ${{ runner.temp }}/unknown-fetch-limited
+          max-archive-bytes: '4294967294'
+          max-unpacked-bytes: '1'
+      - if: steps.unpack-limit.outcome != 'failure'
+        run: exit 1
+      - id: changed-archive
+        continue-on-error: true
+        uses: ./actions/fetch
+        with:
+          name: actions-${{ matrix.runner }}
+          sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+          archive: ${{ runner.temp }}/refused.tar
+      - if: steps.changed-archive.outcome != 'failure'
+        run: exit 1
+      - id: missing-artifact
+        continue-on-error: true
+        uses: ./actions/fetch
+        with:
+          name: missing-${{ matrix.runner }}
+          sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+          archive: ${{ runner.temp }}/missing.tar
+          wait-seconds: '10'
+          poll-seconds: '5'
+      - if: steps.missing-artifact.outcome != 'failure'
+        run: exit 1
